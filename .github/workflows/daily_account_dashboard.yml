@@ -1,0 +1,122 @@
+name: Daily Kiwoom Mock Account Dashboard
+
+on:
+  schedule:
+    # 평일 15:35 KST (= 06:35 UTC, 월~금)
+    - cron: '35 6 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-account-dashboard
+  cancel-in-progress: false
+
+jobs:
+  update-dashboard:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install Korean font for pure-white matplotlib chart
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-nanum
+          fc-cache -fv > /dev/null
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Kiwoom Mock Account Dashboard (100% Read-Only)
+        env:
+          MODE: MOCK
+          KIWOOM_BASE_URL: https://mockapi.kiwoom.com
+          KIWOOM_APP_KEY: ${{ secrets.KIWOOM_APP_KEY }}
+          KIWOOM_SECRET_KEY: ${{ secrets.KIWOOM_SECRET_KEY }}
+          KIWOOM_ACCOUNT_NO: ${{ secrets.KIWOOM_ACCOUNT_NO }}
+        run: |
+          python account_dashboard.py
+
+      - name: Verify self-contained chart and security hygiene
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import sys
+
+          # 1) .env 및 토큰 캐시 미존재/미추적 검증
+          forbidden = [Path(".env"), Path("data/kiwoom_mock_token_cache.json")]
+          for fp in forbidden:
+              if fp.exists():
+                  if fp.name == ".env":
+                      print(f"SECURITY ERROR: {fp} must not exist in repository!", file=sys.stderr)
+                      sys.exit(1)
+                  fp.unlink()
+
+          # 2) 산출물 존재 및 docs/index.html base64 차트 인라인 임베드 검증
+          required = [
+              Path("data/daily_equity_history.csv"),
+              Path("data/all_executions_history.csv"),
+              Path("reports/latest_account_dashboard.html"),
+              Path("reports/equity_curve.png"),
+              Path("docs/index.html"),
+          ]
+          for p in required:
+              if not p.exists() or p.stat().st_size == 0:
+                  print(f"MISSING OUTPUT: {p}", file=sys.stderr)
+                  sys.exit(1)
+
+          docs_html = Path("docs/index.html").read_text(encoding="utf-8")
+          if "data:image/png;base64," not in docs_html:
+              print("ERROR: docs/index.html does not contain inline base64 chart!", file=sys.stderr)
+              sys.exit(1)
+
+          print("Security & output verification passed.")
+          PY
+
+      - name: Commit and push updated ledgers and dashboard
+        run: |
+          # .env 및 토큰 캐시가 git에 추적되지 않도록 최종 확인
+          if git ls-files --error-unmatch .env >/dev/null 2>&1; then
+            echo "SECURITY ERROR: .env is tracked by git!" >&2
+            exit 1
+          fi
+          if [ -f .env ]; then
+            echo "SECURITY ERROR: .env file detected before commit!" >&2
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add \
+            data/daily_equity_history.csv \
+            data/all_executions_history.csv \
+            reports/latest_account_dashboard.html \
+            reports/equity_curve.png \
+            docs/index.html
+
+          # 스테이징 영역에 .env 또는 토큰 캐시가 없는지 2차 차단
+          if git diff --cached --name-only | grep -E '(^\.env($|\.))|(token_cache\.json$)' >/dev/null 2>&1; then
+            echo "SECURITY ERROR: secret file detected in git staging!" >&2
+            exit 1
+          fi
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+
+          TODAY_KST=$(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M KST')
+          git commit -m "chore: update mock account dashboard (${TODAY_KST})"
+          git push
