@@ -557,3 +557,162 @@ def test_docs_index_html_has_self_contained_inline_chart() -> None:
     # 외부 로컬 파일 경로 참조 없음
     assert "reports/equity_curve.png" not in content
 
+
+def test_three_strategy_unified_aggregation_and_html_rendering(tmp_path: Path) -> None:
+    """Verify daily_rebound_3m_scanner + weekly_box_master + geobukseon_line aggregate cleanly."""
+    import json
+
+    as_of = "2026-12-18"
+    ymd = "20261218"
+
+    # 1) daily_rebound_3m_scanner fixture (dict positions + mock_orders CSV)
+    d_rebound = tmp_path / "daily_rebound_3m_scanner"
+    (d_rebound / "logs").mkdir(parents=True)
+    (d_rebound / "logs" / "rebound_3m_positions.json").write_text(
+        json.dumps(
+            {
+                "strategy_id": "daily_rebound_3m_scanner",
+                "allocated_capital_krw": 15_000_000,
+                "updated_at_kst": "2026-12-18 15:20:00 KST",
+                "positions": {
+                    "005930": {"ticker": "005930", "name": "삼성전자", "qty": 50, "entry_price": 70000.0, "status": "OPEN"}
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (d_rebound / "logs" / f"mock_orders_{ymd}.csv").write_text(
+        "timestamp,trade_date,strategy_id,event_type,side,ticker,name,qty,price,order_amount_krw,order_no,status,reason,realized_pnl_krw,realized_pnl_pct\n"
+        "2026-12-18 09:21:00,2026-12-18,daily_rebound_3m_scanner,BUY,BUY,005930,삼성전자,50,70000,3500000,0001001,FILLED,M_PATTERN_BREAK,,\n",
+        encoding="utf-8-sig",
+    )
+
+    # 2) weekly_box_master fixture (dict positions + paper_ledger_weekly.csv)
+    d_weekly = tmp_path / "weekly_box_master"
+    (d_weekly / "logs").mkdir(parents=True)
+    (d_weekly / "logs" / "weekly_master_positions.json").write_text(
+        json.dumps(
+            {
+                "strategy_id": "weekly_box_master",
+                "budget_policy": {"strategy_budget_krw": 15_000_000},
+                "updated_at_kst": "2026-12-18 15:30:00 KST",
+                "positions": {
+                    "000660": {"ticker": "000660", "name": "SK하이닉스", "qty": 20, "entry_price": 200000.0, "status": "OPEN"}
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (d_weekly / "logs" / "paper_ledger_weekly.csv").write_text(
+        "진입일,청산일,섹션,종목코드,종목명,진입가,청산가,청산수량,청산비중,청산사유,순수익률(%),원화순손익(원),누적가상자산(원)\n"
+        "2026-12-10,2026-12-18,SECTION1,035420,NAVER,200000,210000,10,100%,TP1,4.70,94000,15094000\n",
+        encoding="utf-8-sig",
+    )
+
+    # 3) geobukseon_line fixture (list positions + mock_orders CSV + daily_mock report)
+    d_geobuk = tmp_path / "geobukseon_line"
+    (d_geobuk / "logs").mkdir(parents=True)
+    (d_geobuk / "reports").mkdir(parents=True)
+    (d_geobuk / "logs" / "geobukseon_positions.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "strategy_id": "geobukseon_line_v1",
+                "mode": "MOCK",
+                "allocated_capital_krw": 15_000_000,
+                "updated_at": "2026-12-18T15:35:00",
+                "positions": [
+                    {
+                        "ticker": "030530",
+                        "name": "원익홀딩스",
+                        "remaining_qty": 100,
+                        "entry_price": 30000.0,
+                        "status": "OPEN",
+                        "track": "TRACK_A_BREAKOUT",
+                    }
+                ],
+                "daily_realized_pnl_krw": {"2026-12-18": 150000.0},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (d_geobuk / "logs" / f"mock_orders_{ymd}.csv").write_text(
+        "timestamp,trade_date,strategy_id,track,event_type,side,ticker,name,order_type,qty,price,order_amount_krw,order_no,status,reason,realized_pnl_krw,realized_pnl_pct\n"
+        "2026-12-18 09:35:00,2026-12-18,geobukseon_line_v1,TRACK_A_BREAKOUT,BUY,BUY,030530,원익홀딩스,market,100,30000,3000000,0002002,MOCK_FILLED,TRACK_A_BREAKOUT,,\n"
+        "2026-12-18 11:10:00,2026-12-18,geobukseon_line_v1,TRACK_A_BREAKOUT,TP1_PARTIAL_EXIT,SELL,043260,성호전자,market,50,33000,1650000,0002003,MOCK_FILLED,TP1_HIT,150000,10.0\n",
+        encoding="utf-8-sig",
+    )
+    (d_geobuk / "reports" / f"daily_mock_{ymd}.md").write_text("# daily mock\n", encoding="utf-8")
+
+    holdings = [
+        {"ticker": "005930", "name": "삼성전자", "qty": 50, "tradable_qty": 50, "avg_price": 70000.0, "current_price": 71000.0, "purchase_amount_krw": 3500000, "eval_amount_krw": 3550000, "unrealized_pnl_krw": 50000, "unrealized_pnl_pct": 1.43, "weight_pct": 7.1},
+        {"ticker": "000660", "name": "SK하이닉스", "qty": 20, "tradable_qty": 20, "avg_price": 200000.0, "current_price": 205000.0, "purchase_amount_krw": 4000000, "eval_amount_krw": 4100000, "unrealized_pnl_krw": 100000, "unrealized_pnl_pct": 2.5, "weight_pct": 8.2},
+        {"ticker": "030530", "name": "원익홀딩스", "qty": 100, "tradable_qty": 100, "avg_price": 30000.0, "current_price": 31500.0, "purchase_amount_krw": 3000000, "eval_amount_krw": 3150000, "unrealized_pnl_krw": 150000, "unrealized_pnl_pct": 5.0, "weight_pct": 6.3},
+    ]
+    today_execs = [
+        {"date": as_of, "exec_time": "09:35:00", "ord_no": "0002002", "ticker": "030530", "name": "원익홀딩스", "side": "BUY", "qty": 100, "exec_price": 30000.0, "exec_amount_krw": 3000000, "status": "체결"},
+        {"date": as_of, "exec_time": "09:21:00", "ord_no": "0001001", "ticker": "005930", "name": "삼성전자", "side": "BUY", "qty": 50, "exec_price": 70000.0, "exec_amount_krw": 3500000, "status": "체결"},
+    ]
+
+    ov = ad.collect_strategy_ledgers(
+        as_of_date=as_of,
+        account_holdings=holdings,
+        strategy_dirs={
+            "daily_rebound_3m_scanner": d_rebound,
+            "weekly_box_master": d_weekly,
+            "geobukseon_line": d_geobuk,
+        },
+    )
+    by_key = {s["key"]: s for s in ov["strategies"]}
+    assert by_key["daily_rebound_3m_scanner"]["connected"] is True
+    assert by_key["daily_rebound_3m_scanner"]["unrealized_pnl_krw"] == 50_000
+    assert by_key["weekly_box_master"]["connected"] is True
+    assert by_key["weekly_box_master"]["today_realized_pnl_krw"] == 94_000
+    assert by_key["weekly_box_master"]["unrealized_pnl_krw"] == 100_000
+    assert by_key["geobukseon_line"]["connected"] is True
+    assert by_key["geobukseon_line"]["allocated_capital_krw"] == 15_000_000
+    assert by_key["geobukseon_line"]["open_positions_count"] == 1
+    assert by_key["geobukseon_line"]["today_buys"] == 1
+    assert by_key["geobukseon_line"]["today_sells"] == 1
+    assert by_key["geobukseon_line"]["today_realized_pnl_krw"] == 150_000
+    assert by_key["geobukseon_line"]["unrealized_pnl_krw"] == 150_000
+    assert by_key["geobukseon_line"]["daily_report_name"] == f"daily_mock_{ymd}.md"
+
+    html_doc = ad.render_dashboard_html(
+        account_summary={
+            "account_no_masked": "8123****-01",
+            "total_equity_krw": 50_544_000,
+            "cash_krw": 39_744_000,
+            "deposit_krw": 39_744_000,
+            "d2_deposit_krw": 39_744_000,
+            "total_purchase_krw": 10_500_000,
+            "total_eval_krw": 10_800_000,
+            "total_unrealized_pnl_krw": 300_000,
+            "total_unrealized_pnl_pct": 2.86,
+            "holdings": holdings,
+            "holdings_count": 3,
+        },
+        today_executions=today_execs,
+        equity_history=[],
+        all_executions_history=[],
+        chart_data_uri="data:image/png;base64,AAAA",
+        as_of_date=as_of,
+        generated_at_kst="2026-12-18 15:35:00 KST",
+        strategy_overview=ov,
+    )
+    assert "3분봉 단타" in html_doc
+    assert "주봉 마스터" in html_doc
+    geobuk_spec = next(s for s in ad.STRATEGY_REGISTRY if s["key"] == "geobukseon_line")
+    assert geobuk_spec["default_capital_krw"] == 15_000_000
+
+    assert "거북선 라인" in html_doc
+    assert "15,000,000원" in html_doc
+    assert "45,000,000원" in html_doc
+    assert "원익홀딩스" in html_doc
+    assert "성호전자" in html_doc
+    assert f"daily_mock_{ymd}.md" in html_doc
+
+
