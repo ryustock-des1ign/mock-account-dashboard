@@ -716,3 +716,400 @@ def test_three_strategy_unified_aggregation_and_html_rendering(tmp_path: Path) -
     assert f"daily_mock_{ymd}.md" in html_doc
 
 
+# =============================================================================
+# 6. 최근 10거래일 조회 · 중복 제거 · 로컬/캐시 폴백 · 모바일 반응형 HTML 검증
+# =============================================================================
+def test_get_recent_business_dates_spans_10_trading_days_excluding_weekends() -> None:
+    # 목요일(2026-12-17) 기준 최근 10거래일 -> 20261217 ~ 20261204 (14 캘린더일)
+    dates_thu = ad.get_recent_business_dates("2026-12-17", trading_days=10)
+    assert len(dates_thu) == 10
+    assert dates_thu[0] == "20261217"
+    assert dates_thu[-1] == "20261204"
+    for ymd in dates_thu:
+        assert datetime.strptime(ymd, "%Y%m%d").weekday() < 5
+
+    # 일요일(2026-12-20) 기준 -> 직전 금요일(20261218)부터 10거래일 (20261207까지)
+    dates_sun = ad.get_recent_business_dates("2026-12-20", trading_days=10)
+    assert len(dates_sun) == 10
+    assert dates_sun[0] == "20261218"
+    assert dates_sun[-1] == "20261207"
+
+
+def test_get_recent_executions_10_days_dedup_and_api_partial_failure_fallback(
+    tmp_path: Path,
+) -> None:
+    queried_dates: list[str] = []
+
+    def handler(call: dict[str, Any]) -> _FakeResponse:
+        if call["url"].endswith("/oauth2/token"):
+            return _FakeResponse({"token": "mock_tok", "expires_in": 3600})
+        if call["headers"].get("api-id") == "kt00007":
+            ord_dt = str(call["json"].get("ord_dt") or "")
+            queried_dates.append(ord_dt)
+            if ord_dt == "20261215":
+                # 과거 특정 일자 API 오류 시뮬레이션 -> 중단 없이 나머지 일자 수집 지속
+                return _FakeResponse({"return_code": 9999, "return_msg": "과거일자 조회 불가"})
+            if ord_dt == "20261217":
+                return _FakeResponse(
+                    {
+                        "return_code": 0,
+                        "acnt_ord_cntr_prps_dtl": [
+                            {
+                                "ord_dt": "20261217",
+                                "ord_tm": "101500",
+                                "ord_no": "000301",
+                                "stk_cd": "A005930",
+                                "stk_nm": "삼성전자",
+                                "io_tp_nm": "현금매도",
+                                "ord_qty": "10",
+                                "cntr_qty": "10",
+                                "ord_remnq": "0",
+                                "cntr_uv": "75000",
+                            },
+                            # 동일 주문번호 중복 응답 방어 테스트
+                            {
+                                "ord_dt": "20261217",
+                                "ord_tm": "101500",
+                                "ord_no": "301",
+                                "stk_cd": "A005930",
+                                "stk_nm": "삼성전자",
+                                "io_tp_nm": "현금매도",
+                                "ord_qty": "10",
+                                "cntr_qty": "10",
+                                "ord_remnq": "0",
+                                "cntr_uv": "75000",
+                            },
+                        ],
+                    }
+                )
+            if ord_dt == "20261210":
+                return _FakeResponse(
+                    {
+                        "return_code": 0,
+                        "acnt_ord_cntr_prps_dtl": [
+                            {
+                                "ord_dt": "20261210",
+                                "ord_tm": "092000",
+                                "ord_no": "000101",
+                                "stk_cd": "005930",
+                                "stk_nm": "삼성전자",
+                                "io_tp_nm": "현금매수",
+                                "ord_qty": "10",
+                                "cntr_qty": "10",
+                                "ord_remnq": "0",
+                                "cntr_uv": "70000",
+                            }
+                        ],
+                    }
+                )
+            return _FakeResponse({"return_code": 0, "acnt_ord_cntr_prps_dtl": []})
+        raise AssertionError(f"Unexpected call: {call}")
+
+    client = _build_mock_client(tmp_path, handler)
+    rows = client.get_recent_executions(as_of_date="2026-12-17", trading_days=10)
+
+    assert len(queried_dates) == 10
+    assert queried_dates[0] == "20261217"
+    assert queried_dates[-1] == "20261204"
+    assert len(rows) == 2
+    assert [r["date"] for r in rows] == ["2026-12-17", "2026-12-10"]
+    assert client.last_recent_query_meta["queried_days"] == 10
+    assert client.last_recent_query_meta["succeeded_days"] == 9
+    assert client.last_recent_query_meta["failed_dates"] == ["2026-12-15"]
+
+
+def test_build_recent_10d_trades_merges_api_cached_and_strategy_csvs_without_duplicates(
+    tmp_path: Path,
+) -> None:
+    as_of = "2026-12-17"
+
+    # 1) 로컬 전략 CSV 픽스처 (3분봉 단타 / 주봉 마스터 / 거북선 라인)
+    d_rebound = tmp_path / "daily_rebound_3m_scanner"
+    (d_rebound / "logs").mkdir(parents=True)
+    (d_rebound / "logs" / "mock_orders_20261217.csv").write_text(
+        "timestamp,trade_date,strategy_id,event_type,side,ticker,name,qty,price,order_amount_krw,order_no,status,reason,realized_pnl_krw,realized_pnl_pct\n"
+        # API와 동일 주문번호(leading-zero 차이) -> 1건으로 병합 + 실현손익 보강
+        "2026-12-17 10:15:00,2026-12-17,daily_rebound_3m_scanner,EXIT,SELL,005930,삼성전자,10,75000,750000,301,FILLED,TP1_HIT,50000,7.14\n"
+        # BLOCKED 행은 매매 집계에서 제외
+        "2026-12-17 10:20:00,2026-12-17,daily_rebound_3m_scanner,BUY,BUY,005930,삼성전자,5,75000,375000,302,BLOCKED,DUP_BLOCK,,\n",
+        encoding="utf-8-sig",
+    )
+
+    d_weekly = tmp_path / "weekly_box_master"
+    (d_weekly / "logs").mkdir(parents=True)
+    # API 실패일(2026-12-15)에 mock_orders + paper_ledger_weekly 모두 존재 -> 중복 없이 1건 + 실현손익 보강
+    (d_weekly / "logs" / "mock_orders_20261215.csv").write_text(
+        "timestamp,trade_date,strategy_id,event_type,side,ticker,name,qty,price,order_amount_krw,order_no,status,reason,realized_pnl_krw,realized_pnl_pct\n"
+        "2026-12-15 14:20:00,2026-12-15,weekly_box_master,EXIT,SELL,035420,NAVER,10,210000,2100000,000501,FILLED,TP1,,\n",
+        encoding="utf-8-sig",
+    )
+    (d_weekly / "logs" / "paper_ledger_weekly.csv").write_text(
+        "진입일,청산일,섹션,종목코드,종목명,진입가,청산가,청산수량,청산비중,청산사유,순수익률(%),원화순손익(원),누적가상자산(원)\n"
+        "2026-12-08,2026-12-15,SECTION1,035420,NAVER,200000,210000,10,100%,TP1,4.70,94000,15094000\n",
+        encoding="utf-8-sig",
+    )
+
+    d_geobuk = tmp_path / "geobukseon_line"
+    (d_geobuk / "logs").mkdir(parents=True)
+    (d_geobuk / "logs" / "mock_orders_20261211.csv").write_text(
+        "timestamp,trade_date,strategy_id,track,event_type,side,ticker,name,order_type,qty,price,order_amount_krw,order_no,status,reason,realized_pnl_krw,realized_pnl_pct\n"
+        "2026-12-11 09:30:00,2026-12-11,geobukseon_line_v1,TRACK_A,BUY,BUY,030530,원익홀딩스,market,100,30000,3000000,000701,MOCK_FILLED,BREAKOUT,,\n",
+        encoding="utf-8-sig",
+    )
+
+    strat_ov = ad.collect_strategy_ledgers(
+        as_of_date=as_of,
+        strategy_dirs={
+            "daily_rebound_3m_scanner": d_rebound,
+            "weekly_box_master": d_weekly,
+            "geobukseon_line": d_geobuk,
+        },
+    )
+
+    # 2) 키움 API 10거래일 체결 + 캐시 원장 (10일 이전 매수 건 포함 -> 계좌직접 매도 손익 자동 추정용)
+    api_execs = [
+        {
+            "date": "2026-12-17",
+            "exec_time": "10:15:00",
+            "ord_no": "000301",
+            "ticker": "005930",
+            "name": "삼성전자",
+            "side": "SELL",
+            "cntr_qty": 10,
+            "exec_price": 75000.0,
+            "exec_amount_krw": 750000,
+            "status": "체결",
+            "is_filled": True,
+        },
+        {
+            "date": "2026-12-16",
+            "exec_time": "11:00:00",
+            "ord_no": "000902",
+            "ticker": "000660",
+            "name": "SK하이닉스",
+            "side": "SELL",
+            "cntr_qty": 5,
+            "exec_price": 220000.0,
+            "exec_amount_krw": 1100000,
+            "status": "체결",
+            "is_filled": True,
+        },
+    ]
+    cached_execs = [
+        # 10거래일 이전(2026-11-25) 매수 -> 10일 목록에서는 제외되지만 SK하이닉스 매도 손익 추정의 원가로 사용
+        {
+            "date": "2026-11-25",
+            "exec_time": "09:10:00",
+            "ord_no": "000010",
+            "ticker": "000660",
+            "name": "SK하이닉스",
+            "side": "BUY",
+            "qty": 5,
+            "exec_price": 200000.0,
+            "exec_amount_krw": 1000000,
+            "status": "체결",
+        },
+        # API와 중복되는 2026-12-17 주문 -> 중복 제거 검증
+        {
+            "date": "2026-12-17",
+            "exec_time": "10:15:00",
+            "ord_no": "000301",
+            "ticker": "005930",
+            "name": "삼성전자",
+            "side": "SELL",
+            "qty": 10,
+            "exec_price": 75000.0,
+            "exec_amount_krw": 750000,
+            "status": "체결",
+        },
+    ]
+
+    summary = ad.build_recent_10d_trades(
+        as_of_date=as_of,
+        api_executions=api_execs,
+        cached_executions=cached_execs,
+        strategy_overview=strat_ov,
+        trading_days=10,
+    )
+
+    trades = summary["trades"]
+    # 정확히 4건: 삼성전자(3분봉 단타), SK하이닉스(계좌직접), NAVER(주봉 마스터), 원익홀딩스(거북선 라인)
+    assert summary["total_count"] == 4
+    assert summary["buy_count"] == 1
+    assert summary["sell_count"] == 3
+    assert [t["ticker"] for t in trades] == ["005930", "000660", "035420", "030530"]
+
+    by_tk = {t["ticker"]: t for t in trades}
+    assert by_tk["005930"]["strategy_label"] == "3분봉 단타"
+    assert by_tk["005930"]["realized_pnl_krw"] == pytest.approx(50_000.0)
+    assert by_tk["005930"]["realized_pnl_pct"] == pytest.approx(7.14)
+
+    assert by_tk["000660"]["strategy_label"] == "계좌직접"
+    assert by_tk["000660"]["realized_pnl_krw"] == pytest.approx(100_000.0)
+    assert by_tk["000660"]["realized_pnl_pct"] == pytest.approx(10.0)
+    assert by_tk["000660"]["pnl_estimated"] is True
+
+    assert by_tk["035420"]["strategy_label"] == "주봉 마스터"
+    assert by_tk["035420"]["realized_pnl_krw"] == pytest.approx(94_000.0)
+    assert by_tk["035420"]["realized_pnl_pct"] == pytest.approx(4.70)
+
+    assert by_tk["030530"]["strategy_label"] == "거북선 라인"
+    assert by_tk["030530"]["side"] == "BUY"
+    assert by_tk["030530"]["realized_pnl_krw"] is None
+
+    assert summary["realized_pnl_krw"] == 244_000
+    assert summary["strategy_counts"]["daily_rebound_3m_scanner"] == 1
+    assert summary["strategy_counts"]["weekly_box_master"] == 1
+    assert summary["strategy_counts"]["geobukseon_line"] == 1
+    assert summary["strategy_counts"]["direct"] == 1
+
+
+def test_github_pages_without_local_logs_embeds_10d_api_history_and_mobile_responsive_html(
+    tmp_path: Path,
+) -> None:
+    def handler(call: dict[str, Any]) -> _FakeResponse:
+        if call["url"].endswith("/oauth2/token"):
+            return _FakeResponse({"token": "mock_tok", "expires_in": 3600})
+        api_id = call["headers"].get("api-id")
+        if api_id == "kt00001":
+            return _FakeResponse(
+                {"return_code": 0, "entr": "42800000", "ord_alow_amt": "42800000", "d2_entra": "42800000"}
+            )
+        if api_id == "kt00018":
+            return _FakeResponse(
+                {
+                    "return_code": 0,
+                    "prsm_dpst_aset_amt": "50300000",
+                    "tot_evlt_amt": "7500000",
+                    "tot_pur_amt": "7200000",
+                    "tot_evlt_pl": "+300000",
+                    "tot_prft_rt": "+4.17",
+                    "acnt_evlt_remn_indv_tot": [
+                        {
+                            "stk_cd": "A005930",
+                            "stk_nm": "삼성전자",
+                            "rmnd_qty": "100",
+                            "trde_able_qty": "100",
+                            "pur_pric": "72000",
+                            "cur_prc": "75000",
+                            "evlt_amt": "7500000",
+                            "evltv_prft": "+300000",
+                            "prft_rt": "+4.17",
+                        }
+                    ],
+                }
+            )
+        if api_id == "kt00007":
+            ord_dt = str(call["json"].get("ord_dt") or "")
+            if ord_dt == "20261210":
+                return _FakeResponse(
+                    {
+                        "return_code": 0,
+                        "acnt_ord_cntr_prps_dtl": [
+                            {
+                                "ord_dt": "20261210",
+                                "ord_tm": "091500",
+                                "ord_no": "000100",
+                                "stk_cd": "005930",
+                                "stk_nm": "삼성전자",
+                                "io_tp_nm": "현금매수",
+                                "ord_qty": "100",
+                                "cntr_qty": "100",
+                                "ord_remnq": "0",
+                                "cntr_uv": "72000",
+                            }
+                        ],
+                    }
+                )
+            if ord_dt == "20261216":
+                return _FakeResponse(
+                    {
+                        "return_code": 0,
+                        "acnt_ord_cntr_prps_dtl": [
+                            {
+                                "ord_dt": "20261216",
+                                "ord_tm": "141000",
+                                "ord_no": "000205",
+                                "stk_cd": "005930",
+                                "stk_nm": "삼성전자",
+                                "io_tp_nm": "현금매도",
+                                "ord_qty": "10",
+                                "cntr_qty": "10",
+                                "ord_remnq": "0",
+                                "cntr_uv": "75600",
+                            }
+                        ],
+                    }
+                )
+            return _FakeResponse({"return_code": 0, "acnt_ord_cntr_prps_dtl": []})
+        raise AssertionError(f"Unexpected call: {call}")
+
+    client = _build_mock_client(tmp_path, handler)
+    report_path = tmp_path / "reports" / "latest_account_dashboard.html"
+    docs_path = tmp_path / "docs" / "index.html"
+    exec_csv = tmp_path / "data" / "all_executions_history.csv"
+
+    # 로컬 logs/ 없는 GitHub Pages 환경 시뮬레이션
+    missing_dirs = {
+        "daily_rebound_3m_scanner": tmp_path / "missing_rebound",
+        "weekly_box_master": tmp_path / "missing_weekly",
+        "geobukseon_line": tmp_path / "missing_geobuk",
+    }
+
+    res = ad.run_account_dashboard(
+        client=client,
+        initial_capital_krw=50_000_000,
+        daily_equity_csv=tmp_path / "data" / "daily_equity_history.csv",
+        executions_csv=exec_csv,
+        report_path=report_path,
+        docs_path=docs_path,
+        chart_png_path=tmp_path / "reports" / "equity_curve.png",
+        now_kst=datetime(2026, 12, 17, 15, 35, 0, tzinfo=ad.KST),
+        open_browser=False,
+        strategy_dirs=missing_dirs,
+    )
+
+    # 1) 10거래일 키움 API 체결이 누적 CSV와 docs/index.html에 모두 반영됨
+    assert res["executions_history_count"] == 2
+    assert res["recent_10d_summary"]["total_count"] == 2
+    assert report_path.read_bytes() == docs_path.read_bytes()
+
+    html_text = docs_path.read_text(encoding="utf-8")
+    # 2) 상단 갱신 시각 + 장중 수동 새로고침 안내 + 새로고침 버튼
+    assert "최근 갱신 시각: 2026-12-17 15:35:00 KST" in html_text
+    assert "장중 수동 새로고침 안내" in html_text
+    assert "window.location.reload()" in html_text
+
+    # 3) 섹션 순서: 현재 보유 종목 최상단 -> 최근 10일 매매 -> 전략별 현황
+    pos_holdings = html_text.index('id="section-holdings"')
+    pos_recent10 = html_text.index('id="section-recent-10d"')
+    pos_strat = html_text.index("3. 전략별 일일 매매·손익 통합 현황")
+    assert pos_holdings < pos_recent10 < pos_strat
+
+    # 4) 전략별/구분별 필터 버튼 및 최근 10일 체결 + 자동 추정 실현손익 표시
+    for attr in (
+        "data-filter-strategy='ALL'",
+        "data-filter-strategy='daily_rebound_3m_scanner'",
+        "data-filter-strategy='weekly_box_master'",
+        "data-filter-strategy='geobukseon_line'",
+        "data-filter-strategy='direct'",
+        "data-filter-side='ALL'",
+        "data-filter-side='BUY'",
+        "data-filter-side='SELL'",
+    ):
+        assert attr in html_text
+    assert "2026-12-16" in html_text
+    assert "2026-12-10" in html_text
+    assert "+36,000원 (+5.00%)" in html_text
+    assert "계좌직접" in html_text
+
+    # 5) 모바일 세로 화면 반응형 CSS(overflow-x: auto + 카드형 레이아웃) 및 순백색 배경
+    assert "background: #FFFFFF;" in html_text
+    assert "overflow-x: auto;" in html_text
+    assert "@media (max-width: 768px)" in html_text
+    assert "holding-card" in html_text
+    assert "trade-card" in html_text
+    assert "mobile-cards mobile-only" in html_text
+
+
+
