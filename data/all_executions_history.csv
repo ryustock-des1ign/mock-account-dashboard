@@ -1,1 +1,3 @@
 ﻿date,exec_time,ord_no,ticker,name,side,qty,exec_price,exec_amount_krw,status
+2026-12-18,09:41:46,0063651,115440,우리넷,BUY,117,12764.0,1493388,체결
+2026-12-18,09:52:27,0072523,115440,우리넷,SELL,58,14090.0,817220,체결
