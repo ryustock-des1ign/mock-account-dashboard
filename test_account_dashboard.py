@@ -110,6 +110,7 @@ def test_read_only_whitelist_and_no_order_api_in_source() -> None:
     src = (ad.PROJECT_ROOT / "account_dashboard.py").read_text(encoding="utf-8")
     assert "kt10000" not in src
     assert "kt10001" not in src
+    assert "kt10003" not in src
     assert "/api/dostk/ordr" not in src
 
 
@@ -471,15 +472,19 @@ def test_end_to_end_pipeline_generates_white_dashboard_and_docs_copy(tmp_path: P
     assert res["account_summary"]["total_equity_krw"] == 50_000_000
     assert report_path.exists()
     assert docs_path.exists()
-    assert chart_path.exists()
     assert report_path.read_bytes() == docs_path.read_bytes()
 
     html_text = report_path.read_text(encoding="utf-8")
     assert "background: #FFFFFF;" in html_text
     assert "오늘 체결 내역 없음" in html_text
+    assert "최근 10일간 매매완료된 종목이 없습니다." in html_text
+    assert "최근 30영업일 내 매매 발생 일자가 없습니다." in html_text
+    assert "완결된 누적 체결 내역이 없습니다." in html_text
+    assert 'id="section-unified-summary"' not in html_text
     assert "50,000,000원" in html_text
-    assert "data:image/png;base64," in html_text
-    assert chart_path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    # 4번 섹션 그래프(차트) 영역 완전 제거 검증
+    assert "data:image/png;base64," not in html_text
+    assert "chart-box" not in html_text
 
 
 # =============================================================================
@@ -538,7 +543,6 @@ def test_github_actions_workflow_schedule_secrets_and_safety() -> None:
     assert "data/daily_equity_history.csv" in text
     assert "data/all_executions_history.csv" in text
     assert "reports/latest_account_dashboard.html" in text
-    assert "reports/equity_curve.png" in text
     assert "docs/index.html" in text
     assert ".env" in text
 
@@ -548,13 +552,16 @@ def test_github_actions_workflow_schedule_secrets_and_safety() -> None:
     assert "kt10001" not in text
 
 
-def test_docs_index_html_has_self_contained_inline_chart() -> None:
+def test_docs_index_html_has_no_chart_and_matches_latest_report() -> None:
     docs_html = ad.PROJECT_ROOT / "docs" / "index.html"
+    rep_html = ad.PROJECT_ROOT / "reports" / "latest_account_dashboard.html"
     assert docs_html.exists()
+    assert rep_html.exists()
+    assert docs_html.read_bytes() == rep_html.read_bytes()
     content = docs_html.read_text(encoding="utf-8")
-    # 모바일 웹(GitHub Pages)에서 깨지지 않도록 base64 인라인 PNG 임베드 확인
-    assert "src='data:image/png;base64," in content
-    # 외부 로컬 파일 경로 참조 없음
+    # 4번 그래프 완전 제거 검증
+    assert "data:image/png;base64," not in content
+    assert "<div class='chart-box'>" not in content
     assert "reports/equity_curve.png" not in content
 
 
@@ -665,15 +672,18 @@ def test_three_strategy_unified_aggregation_and_html_rendering(tmp_path: Path) -
             "weekly_box_master": d_weekly,
             "geobukseon_line": d_geobuk,
         },
+        synced_ledgers_dir=tmp_path / "empty_ledgers",
     )
     by_key = {s["key"]: s for s in ov["strategies"]}
     assert by_key["daily_rebound_3m_scanner"]["connected"] is True
+    assert by_key["daily_rebound_3m_scanner"]["allocated_capital_krw"] == 10_000_000
     assert by_key["daily_rebound_3m_scanner"]["unrealized_pnl_krw"] == 50_000
     assert by_key["weekly_box_master"]["connected"] is True
+    assert by_key["weekly_box_master"]["allocated_capital_krw"] == 10_000_000
     assert by_key["weekly_box_master"]["today_realized_pnl_krw"] == 94_000
     assert by_key["weekly_box_master"]["unrealized_pnl_krw"] == 100_000
     assert by_key["geobukseon_line"]["connected"] is True
-    assert by_key["geobukseon_line"]["allocated_capital_krw"] == 15_000_000
+    assert by_key["geobukseon_line"]["allocated_capital_krw"] == 10_000_000
     assert by_key["geobukseon_line"]["open_positions_count"] == 1
     assert by_key["geobukseon_line"]["today_buys"] == 1
     assert by_key["geobukseon_line"]["today_sells"] == 1
@@ -706,14 +716,29 @@ def test_three_strategy_unified_aggregation_and_html_rendering(tmp_path: Path) -
     assert "3분봉 단타" in html_doc
     assert "주봉 마스터" in html_doc
     geobuk_spec = next(s for s in ad.STRATEGY_REGISTRY if s["key"] == "geobukseon_line")
-    assert geobuk_spec["default_capital_krw"] == 15_000_000
+    assert geobuk_spec["default_capital_krw"] == 10_000_000
 
     assert "거북선 라인" in html_doc
-    assert "15,000,000원" in html_doc
-    assert "45,000,000원" in html_doc
+    assert "10,000,000원" in html_doc
+    assert "30,000,000원" in html_doc
+    assert "20,000,000원" in html_doc
+    assert "신규 전략 예비 슬롯" in html_doc
     assert "원익홀딩스" in html_doc
     assert "성호전자" in html_doc
     assert f"daily_mock_{ymd}.md" in html_doc
+    # 중복 통합 요약표 제거 및 1번(보유) / 2번(매매완료) 역할 분리 검증
+    assert 'id="section-unified-summary"' not in html_doc
+    assert "2. 최근 10일간 매매완료 종목 (2종목)" in html_doc
+    sec2_start = html_doc.index('id="section-recent-10d"')
+    sec3_start = html_doc.index('id="section-strategies"')
+    sec2_html = html_doc[sec2_start:sec3_start]
+    # 보유 중인 삼성전자·SK하이닉스·원익홀딩스는 2번 표에서 제외되고, 전량 청산 NAVER·성호전자만 매매완료로 표시
+    assert "삼성전자" not in sec2_html
+    assert "SK하이닉스" not in sec2_html
+    assert "원익홀딩스" not in sec2_html
+    assert "NAVER" in sec2_html
+    assert "성호전자" in sec2_html
+    assert "<span class='pill-done'>매매완료</span>" in sec2_html
 
 
 # =============================================================================
@@ -864,6 +889,7 @@ def test_build_recent_10d_trades_merges_api_cached_and_strategy_csvs_without_dup
             "weekly_box_master": d_weekly,
             "geobukseon_line": d_geobuk,
         },
+        synced_ledgers_dir=tmp_path / "empty_ledgers",
     )
 
     # 2) 키움 API 10거래일 체결 + 캐시 원장 (10일 이전 매수 건 포함 -> 계좌직접 매도 손익 자동 추정용)
@@ -944,7 +970,8 @@ def test_build_recent_10d_trades_merges_api_cached_and_strategy_csvs_without_dup
     assert by_tk["005930"]["realized_pnl_krw"] == pytest.approx(50_000.0)
     assert by_tk["005930"]["realized_pnl_pct"] == pytest.approx(7.14)
 
-    assert by_tk["000660"]["strategy_label"] == "계좌직접"
+    assert by_tk["000660"]["strategy_label"] == "[경고] 비인가 수동매매 감지"
+    assert by_tk["000660"]["is_unauthorized"] is True
     assert by_tk["000660"]["realized_pnl_krw"] == pytest.approx(100_000.0)
     assert by_tk["000660"]["realized_pnl_pct"] == pytest.approx(10.0)
     assert by_tk["000660"]["pnl_estimated"] is True
@@ -957,11 +984,14 @@ def test_build_recent_10d_trades_merges_api_cached_and_strategy_csvs_without_dup
     assert by_tk["030530"]["side"] == "BUY"
     assert by_tk["030530"]["realized_pnl_krw"] is None
 
-    assert summary["realized_pnl_krw"] == 244_000
+    # 3개 전략 집계 실현손익은 비인가 수동매매(SK하이닉스 100,000원)를 제외: 50,000 + 94,000 = 144,000원
+    assert summary["realized_pnl_krw"] == 144_000
+    assert summary["unauthorized_trade_count"] == 1
+    assert summary["unauthorized_realized_pnl_krw"] == 100_000
     assert summary["strategy_counts"]["daily_rebound_3m_scanner"] == 1
     assert summary["strategy_counts"]["weekly_box_master"] == 1
     assert summary["strategy_counts"]["geobukseon_line"] == 1
-    assert summary["strategy_counts"]["direct"] == 1
+    assert summary["strategy_counts"]["unauthorized"] == 1
 
 
 def test_github_pages_without_local_logs_embeds_10d_api_history_and_mobile_responsive_html(
@@ -1017,7 +1047,19 @@ def test_github_pages_without_local_logs_embeds_10d_api_history_and_mobile_respo
                                 "cntr_qty": "100",
                                 "ord_remnq": "0",
                                 "cntr_uv": "72000",
-                            }
+                            },
+                            {
+                                "ord_dt": "20261210",
+                                "ord_tm": "100500",
+                                "ord_no": "000101",
+                                "stk_cd": "035420",
+                                "stk_nm": "NAVER",
+                                "io_tp_nm": "현금매수",
+                                "ord_qty": "10",
+                                "cntr_qty": "10",
+                                "ord_remnq": "0",
+                                "cntr_uv": "200000",
+                            },
                         ],
                     }
                 )
@@ -1037,7 +1079,19 @@ def test_github_pages_without_local_logs_embeds_10d_api_history_and_mobile_respo
                                 "cntr_qty": "10",
                                 "ord_remnq": "0",
                                 "cntr_uv": "75600",
-                            }
+                            },
+                            {
+                                "ord_dt": "20261216",
+                                "ord_tm": "142500",
+                                "ord_no": "000206",
+                                "stk_cd": "035420",
+                                "stk_nm": "NAVER",
+                                "io_tp_nm": "현금매도",
+                                "ord_qty": "10",
+                                "cntr_qty": "10",
+                                "ord_remnq": "0",
+                                "cntr_uv": "210000",
+                            },
                         ],
                     }
                 )
@@ -1067,41 +1121,62 @@ def test_github_pages_without_local_logs_embeds_10d_api_history_and_mobile_respo
         now_kst=datetime(2026, 12, 17, 15, 35, 0, tzinfo=ad.KST),
         open_browser=False,
         strategy_dirs=missing_dirs,
+        synced_ledgers_dir=tmp_path / "empty_ledgers",
     )
 
     # 1) 10거래일 키움 API 체결이 누적 CSV와 docs/index.html에 모두 반영됨
-    assert res["executions_history_count"] == 2
-    assert res["recent_10d_summary"]["total_count"] == 2
+    assert res["executions_history_count"] == 4
+    assert res["recent_10d_summary"]["total_count"] == 4
+    # 보유 중 삼성전자(100주)는 2번 표에서 제외, 전량 청산 NAVER(0주)만 1줄 매매완료로 표시
+    assert res["completed_10d_summary"]["total_count"] == 1
+    assert res["completed_10d_summary"]["rows"][0]["ticker"] == "035420"
+    assert res["completed_10d_summary"]["rows"][0]["status"] == "매매완료"
     assert report_path.read_bytes() == docs_path.read_bytes()
 
     html_text = docs_path.read_text(encoding="utf-8")
-    # 2) 상단 갱신 시각 + 장중 수동 새로고침 안내 + 새로고침 버튼
+    # 2) 상단 갱신 시각 + 장중 수동 새로고침 안내 + 새로고침 버튼 + 비인가 수동매매 경고 배너
     assert "최근 갱신 시각: 2026-12-17 15:35:00 KST" in html_text
     assert "장중 수동 새로고침 안내" in html_text
     assert "window.location.reload()" in html_text
+    assert 'id="unauthorized-warning-banner"' in html_text
 
-    # 3) 섹션 순서: 현재 보유 종목 최상단 -> 최근 10일 매매 -> 전략별 현황
+    # 3) 중복 통합요약표 제거 및 섹션 순서: 1. 현재 보유 종목 -> 2. 최근 10일간 매매완료 종목 -> 3. 전략별 현황
+    assert 'id="section-unified-summary"' not in html_text
     pos_holdings = html_text.index('id="section-holdings"')
     pos_recent10 = html_text.index('id="section-recent-10d"')
     pos_strat = html_text.index("3. 전략별 일일 매매·손익 통합 현황")
     assert pos_holdings < pos_recent10 < pos_strat
 
-    # 4) 전략별/구분별 필터 버튼 및 최근 10일 체결 + 자동 추정 실현손익 표시
+    # 4) 2번 표 전략별 필터 버튼, 9개 필수 컬럼, 보유 중 종목(삼성전자) 제외, 매매완료(NAVER) 1줄 표시 검증
+    sec2_html = html_text[pos_recent10:pos_strat]
+    for col_hdr in (
+        "<th>#</th>",
+        "<th>전략</th>",
+        "<th>종목명 (코드)</th>",
+        "<th>매수 일자 · 시간</th>",
+        "<th>매수 가격 / 수량</th>",
+        "<th>매도 일자 · 시간</th>",
+        "<th>매도 가격 / 수량</th>",
+        "<th>실현손익 (수익률%)</th>",
+        "<th>상태</th>",
+    ):
+        assert col_hdr in sec2_html
     for attr in (
         "data-filter-strategy='ALL'",
         "data-filter-strategy='daily_rebound_3m_scanner'",
         "data-filter-strategy='weekly_box_master'",
         "data-filter-strategy='geobukseon_line'",
-        "data-filter-strategy='direct'",
-        "data-filter-side='ALL'",
-        "data-filter-side='BUY'",
-        "data-filter-side='SELL'",
+        "data-filter-strategy='unauthorized'",
     ):
-        assert attr in html_text
-    assert "2026-12-16" in html_text
-    assert "2026-12-10" in html_text
-    assert "+36,000원 (+5.00%)" in html_text
-    assert "계좌직접" in html_text
+        assert attr in sec2_html
+    assert "삼성전자" not in sec2_html
+    assert "NAVER" in sec2_html
+    assert "2026-12-10" in sec2_html
+    assert "2026-12-16" in sec2_html
+    assert "+100,000원 (+5.00%)" in sec2_html
+    assert "<span class='pill-done'>매매완료</span>" in sec2_html
+    assert "[경고] 비인가 수동매매 감지" in html_text
+    assert "계좌직접" not in html_text
 
     # 5) 모바일 세로 화면 반응형 CSS(overflow-x: auto + 카드형 레이아웃) 및 순백색 배경
     assert "background: #FFFFFF;" in html_text
@@ -1110,6 +1185,481 @@ def test_github_pages_without_local_logs_embeds_10d_api_history_and_mobile_respo
     assert "holding-card" in html_text
     assert "trade-card" in html_text
     assert "mobile-cards mobile-only" in html_text
+
+
+# =============================================================================
+# 7. 2단계 원장 매칭(ord_no / ±60초) · 통합 매매 요약표 · 비인가 수동매매 분리 검증
+# =============================================================================
+def test_two_tier_matching_unified_summary_and_unauthorized_separation(tmp_path: Path) -> None:
+    """1차 ord_no(0패딩 제거), 2차 (일자+종목+구분+수량+±60초), 61초 초과 미매칭, 통합요약표 및 손익 분리 검증."""
+    as_of = "2026-12-18"
+    synced_dir = tmp_path / "ledgers"
+    synced_dir.mkdir(parents=True)
+
+    # Synced standard 10-column ledger for daily_rebound_3m_scanner (simulates GCP push to mock-account-dashboard/ledgers/)
+    (synced_dir / "daily_rebound_3m_scanner.csv").write_text(
+        "date,time,strategy_id,strategy_name,ord_no,code,name,side,qty,price\n"
+        # 1) Tier-1 match via leading-zero stripped ord_no (0063651 <-> 63651)
+        "2026-12-18,09:41:46,daily_rebound_3m_scanner,3분봉 단타,63651,115440,우리넷,BUY,60,12700\n"
+        # 2) Tier-2 match via date+code+side+qty+time within ±60s (ord_no differs: LOCAL_002 vs 0063652, time diff=35s)
+        "2026-12-18,09:45:00,daily_rebound_3m_scanner,3분봉 단타,LOCAL_002,115440,우리넷,BUY,40,12800\n"
+        # 3) Partial sell matched via Tier-1
+        "2026-12-18,09:52:27,daily_rebound_3m_scanner,3분봉 단타,0072523,115440,우리넷,SELL,50,14000\n"
+        # 4) Closed trade matched via Tier-1 (single buy & sell)
+        "2026-12-18,10:00:00,daily_rebound_3m_scanner,3분봉 단타,0080001,005930,삼성전자,BUY,20,70000\n"
+        "2026-12-18,10:15:00,daily_rebound_3m_scanner,3분봉 단타,0080002,005930,삼성전자,SELL,20,71500\n"
+        # 5) Split buy + split sell fully liquidated (4 executions -> 1 completed row!)
+        "2026-12-18,10:20:00,daily_rebound_3m_scanner,3분봉 단타,0081001,005380,현대차,BUY,6,200000\n"
+        "2026-12-18,10:25:00,daily_rebound_3m_scanner,3분봉 단타,0081002,005380,현대차,BUY,4,210000\n"
+        "2026-12-18,10:40:00,daily_rebound_3m_scanner,3분봉 단타,0081003,005380,현대차,SELL,5,215000\n"
+        "2026-12-18,10:50:00,daily_rebound_3m_scanner,3분봉 단타,0081004,005380,현대차,SELL,5,225000\n"
+        # 6) Strategy entry at 11:00:00 -> Kiwoom execution at 11:02:30 (150s diff > 60s) must NOT match!
+        "2026-12-18,11:00:00,daily_rebound_3m_scanner,3분봉 단타,LOCAL_LATE,000660,SK하이닉스,BUY,10,200000\n",
+        encoding="utf-8-sig",
+    )
+
+    missing_dirs = {
+        "daily_rebound_3m_scanner": tmp_path / "no_rebound",
+        "weekly_box_master": tmp_path / "no_weekly",
+        "geobukseon_line": tmp_path / "no_geobuk",
+    }
+
+    holdings = [
+        # 우리넷: remaining 50주 owned by daily_rebound_3m_scanner (100 bought - 50 sold)
+        {
+            "ticker": "115440",
+            "name": "우리넷",
+            "qty": 50,
+            "tradable_qty": 50,
+            "avg_price": 12740.0,
+            "current_price": 13900.0,
+            "purchase_amount_krw": 637_000,
+            "eval_amount_krw": 695_000,
+            "unrealized_pnl_krw": 58_000,
+            "unrealized_pnl_pct": 9.11,
+            "weight_pct": 1.38,
+        },
+        # 비인가 수동매매 보유 종목 (원장 없음)
+        {
+            "ticker": "035720",
+            "name": "카카오",
+            "qty": 10,
+            "tradable_qty": 10,
+            "avg_price": 50_000.0,
+            "current_price": 48_000.0,
+            "purchase_amount_krw": 500_000,
+            "eval_amount_krw": 480_000,
+            "unrealized_pnl_krw": -20_000,
+            "unrealized_pnl_pct": -4.0,
+            "weight_pct": 0.96,
+        },
+    ]
+
+    api_execs = [
+        {"date": as_of, "exec_time": "09:41:46", "ord_no": "0063651", "ticker": "115440", "name": "우리넷", "side": "BUY", "cntr_qty": 60, "exec_price": 12700.0, "exec_amount_krw": 762_000, "status": "체결", "is_filled": True},
+        {"date": as_of, "exec_time": "09:45:35", "ord_no": "0063652", "ticker": "115440", "name": "우리넷", "side": "BUY", "cntr_qty": 40, "exec_price": 12800.0, "exec_amount_krw": 512_000, "status": "체결", "is_filled": True},
+        {"date": as_of, "exec_time": "09:52:27", "ord_no": "72523", "ticker": "115440", "name": "우리넷", "side": "SELL", "cntr_qty": 50, "exec_price": 14000.0, "exec_amount_krw": 700_000, "status": "체결", "is_filled": True},
+        {"date": as_of, "exec_time": "10:00:00", "ord_no": "80001", "ticker": "005930", "name": "삼성전자", "side": "BUY", "cntr_qty": 20, "exec_price": 70000.0, "exec_amount_krw": 1_400_000, "status": "체결", "is_filled": True},
+        {"date": as_of, "exec_time": "10:15:00", "ord_no": "80002", "ticker": "005930", "name": "삼성전자", "side": "SELL", "cntr_qty": 20, "exec_price": 71500.0, "exec_amount_krw": 1_430_000, "status": "체결", "is_filled": True},
+        {"date": as_of, "exec_time": "10:20:00", "ord_no": "81001", "ticker": "005380", "name": "현대차", "side": "BUY", "cntr_qty": 6, "exec_price": 200000.0, "exec_amount_krw": 1_200_000, "status": "체결", "is_filled": True},
+        {"date": as_of, "exec_time": "10:25:00", "ord_no": "81002", "ticker": "005380", "name": "현대차", "side": "BUY", "cntr_qty": 4, "exec_price": 210000.0, "exec_amount_krw": 840_000, "status": "체결", "is_filled": True},
+        {"date": as_of, "exec_time": "10:40:00", "ord_no": "81003", "ticker": "005380", "name": "현대차", "side": "SELL", "cntr_qty": 5, "exec_price": 215000.0, "exec_amount_krw": 1_075_000, "status": "체결", "is_filled": True},
+        {"date": as_of, "exec_time": "10:50:00", "ord_no": "81004", "ticker": "005380", "name": "현대차", "side": "SELL", "cntr_qty": 5, "exec_price": 225000.0, "exec_amount_krw": 1_125_000, "status": "체결", "is_filled": True},
+        # Outside ±60s window (150s later) -> MUST NOT match Tier-2 -> flagged as unauthorized!
+        {"date": as_of, "exec_time": "11:02:30", "ord_no": "0099991", "ticker": "000660", "name": "SK하이닉스", "side": "BUY", "cntr_qty": 10, "exec_price": 200000.0, "exec_amount_krw": 2_000_000, "status": "체결", "is_filled": True},
+        # Completely manual buy & sell -> unauthorized
+        {"date": as_of, "exec_time": "13:00:00", "ord_no": "0099992", "ticker": "035720", "name": "카카오", "side": "BUY", "cntr_qty": 20, "exec_price": 50000.0, "exec_amount_krw": 1_000_000, "status": "체결", "is_filled": True},
+        {"date": as_of, "exec_time": "13:30:00", "ord_no": "0099993", "ticker": "035720", "name": "카카오", "side": "SELL", "cntr_qty": 10, "exec_price": 47000.0, "exec_amount_krw": 470_000, "status": "체결", "is_filled": True},
+    ]
+
+    strat_ov = ad.collect_strategy_ledgers(
+        as_of_date=as_of,
+        account_holdings=holdings,
+        strategy_dirs=missing_dirs,
+        synced_ledgers_dir=synced_dir,
+    )
+    by_s = {s["key"]: s for s in strat_ov["strategies"]}
+    # Synced ledger marks daily_rebound_3m_scanner connected even without local folder!
+    assert by_s["daily_rebound_3m_scanner"]["connected"] is True
+    assert by_s["daily_rebound_3m_scanner"]["allocated_capital_krw"] == 10_000_000
+
+    r10 = ad.build_recent_10d_trades(
+        as_of_date=as_of,
+        api_executions=api_execs,
+        cached_executions=[],
+        strategy_overview=strat_ov,
+        trading_days=10,
+    )
+    by_ord = {ad._norm_order_no_key(t["ord_no"]): t for t in r10["trades"] if t.get("ord_no")}
+    # Tier 1 matches
+    assert by_ord["63651"]["strategy_key"] == "daily_rebound_3m_scanner"
+    assert by_ord["63651"]["match_tier"] == "tier1_ord_no"
+    assert by_ord["72523"]["strategy_key"] == "daily_rebound_3m_scanner"
+    assert by_ord["72523"]["match_tier"] == "tier1_ord_no"
+    # Tier 2 match (±35s <= 60s)
+    assert by_ord["63652"]["strategy_key"] == "daily_rebound_3m_scanner"
+    assert by_ord["63652"]["match_tier"] == "tier2_composite_60s"
+    # 150s diff (> 60s) -> fails Tier 2 -> unauthorized!
+    assert by_ord["99991"]["strategy_key"] == "unauthorized"
+    assert by_ord["99991"]["is_unauthorized"] is True
+    assert by_ord["99993"]["strategy_key"] == "unauthorized"
+    # Unauthorized realized PnL (-30,000) excluded from authorized realized_pnl_krw!
+    assert r10["unauthorized_realized_pnl_krw"] == -30_000
+    assert r10["realized_pnl_krw"] == (63_000 + 30_000 + 160_000)  # 우리넷 + 삼성전자 + 현대차
+
+    # Completed 10-day trades verification (Table 2: ONLY fully liquidated stocks, 1 row per stock/cycle)
+    completed = ad.build_completed_10d_trades(
+        account_holdings=holdings,
+        recent_trades=r10["trades"],
+        all_executions_history=api_execs,
+        strategy_overview=strat_ov,
+        window_start=r10["window_start"],
+        window_end=r10["window_end"],
+    )
+    # 보유 중인 우리넷(50주)·카카오(10주) 및 매수만 있는 SK하이닉스는 2번 표에서 제외 -> 삼성전자·현대차 2종목만!
+    assert completed["total_count"] == 2
+    comp_by_tk = {r["ticker"]: r for r in completed["rows"]}
+    assert set(comp_by_tk.keys()) == {"005930", "005380"}
+
+    # 삼성전자: 단건 매수/매도 청산 완료 1줄
+    samsung_c = comp_by_tk["005930"]
+    assert samsung_c["buy_qty"] == 20 and samsung_c["sell_qty"] == 20
+    assert samsung_c["realized_pnl_krw"] == 30_000
+    assert samsung_c["realized_pnl_pct"] == pytest.approx(2.14)
+    assert samsung_c["status"] == "매매완료"
+
+    # 현대차: 2회 분할매수(avg 204,000 / 10주) + 2회 분할매도(avg 220,000 / 10주) -> 1줄 요약
+    hyundai_c = comp_by_tk["005380"]
+    assert hyundai_c["buy_count"] == 2 and hyundai_c["buy_qty"] == 10
+    assert hyundai_c["buy_avg_price"] == pytest.approx(204_000.0)
+    assert hyundai_c["sell_count"] == 2 and hyundai_c["sell_qty"] == 10
+    assert hyundai_c["sell_avg_price"] == pytest.approx(220_000.0)
+    assert hyundai_c["realized_pnl_krw"] == 160_000
+    assert hyundai_c["realized_pnl_pct"] == pytest.approx(7.84)
+    assert hyundai_c["status"] == "매매완료"
+
+    # Unified helper still detects unauthorized holdings cleanly
+    unified = ad.build_unified_trade_summary(
+        account_holdings=holdings,
+        recent_trades=r10["trades"],
+        all_executions_history=api_execs,
+        strategy_overview=strat_ov,
+    )
+    assert unified["unauthorized_holdings_count"] == 1
+    assert unified["unauthorized_unrealized_pnl_krw"] == -20_000
+
+    # Render HTML and verify layout separation + all required elements
+    html_out = ad.render_dashboard_html(
+        account_summary={
+            "account_no_masked": "8123****-01",
+            "total_equity_krw": 50_100_000,
+            "cash_krw": 48_925_000,
+            "deposit_krw": 48_925_000,
+            "d2_deposit_krw": 48_925_000,
+            "total_purchase_krw": 1_137_000,
+            "total_eval_krw": 1_175_000,
+            "total_unrealized_pnl_krw": 38_000,
+            "total_unrealized_pnl_pct": 3.34,
+            "holdings": holdings,
+            "holdings_count": 2,
+        },
+        today_executions=api_execs,
+        equity_history=[],
+        all_executions_history=api_execs,
+        chart_data_uri="data:image/png;base64,AAAA",
+        as_of_date=as_of,
+        generated_at_kst="2026-12-18 15:35:00 KST",
+        strategy_overview=strat_ov,
+        recent_10d_summary=r10,
+        unified_summary=unified,
+        completed_10d_summary=completed,
+    )
+    assert 'id="unauthorized-warning-banner"' in html_out
+    assert 'id="section-unified-summary"' not in html_out
+    assert "[경고] 비인가 수동매매 감지" in html_out
+    assert "10,000,000원" in html_out
+    assert "30,000,000원" in html_out
+    assert "20,000,000원" in html_out
+    assert "3개 전략 합계·수익률 집계 제외" in html_out
+
+    # 1번 표(현재 보유) vs 2번 표(매매완료) 중복 없음 검증
+    s1 = html_out[html_out.index('id="section-holdings"'):html_out.index('id="section-recent-10d"')]
+    s2 = html_out[html_out.index('id="section-recent-10d"'):html_out.index('id="section-strategies"')]
+    assert "우리넷" in s1 and "카카오" in s1
+    assert "삼성전자" not in s1 and "현대차" not in s1
+    assert "우리넷" not in s2 and "카카오" not in s2 and "SK하이닉스" not in s2
+    assert "삼성전자" in s2 and "현대차" in s2
+    assert "2회 분할 평균" in s2
+    assert "+160,000원 (+7.84%)" in s2
+    assert "<span class='pill-done'>매매완료</span>" in s2
+    # 2번 표 데스크톱 tbody에 정확히 2줄만 존재 (종목당 1줄)
+    tbody_s2 = s2[s2.index("<tbody>"):s2.index("</tbody>")]
+    assert tbody_s2.count("<tr class='trade-item") == 2
+
+
+def test_table2_shows_empty_message_when_only_held_stocks_exist(tmp_path: Path) -> None:
+    """분할매도 후 잔여 보유 종목만 있을 때 1번 표에만 표시되고 2번 표는 매매완료 0건 안내 문구 표시."""
+    as_of = "2026-12-18"
+    holdings = [
+        {
+            "ticker": "115440",
+            "name": "우리넷",
+            "qty": 59,
+            "tradable_qty": 59,
+            "avg_price": 12764.0,
+            "current_price": 13880.0,
+            "purchase_amount_krw": 753_047,
+            "eval_amount_krw": 818_920,
+            "unrealized_pnl_krw": 58_745,
+            "unrealized_pnl_pct": 7.80,
+            "weight_pct": 1.63,
+        }
+    ]
+    execs = [
+        {"date": as_of, "exec_time": "09:41:46", "ord_no": "0063651", "ticker": "115440", "name": "우리넷", "side": "BUY", "qty": 117, "exec_price": 12764.0, "exec_amount_krw": 1_493_388, "status": "체결"},
+        {"date": as_of, "exec_time": "09:52:27", "ord_no": "0072523", "ticker": "115440", "name": "우리넷", "side": "SELL", "qty": 58, "exec_price": 14090.0, "exec_amount_krw": 817_220, "status": "체결"},
+    ]
+    html_out = ad.render_dashboard_html(
+        account_summary={
+            "account_no_masked": "8123****-01",
+            "total_equity_krw": 50_128_598,
+            "cash_krw": 49_314_176,
+            "deposit_krw": 50_000_000,
+            "d2_deposit_krw": 50_000_000,
+            "total_purchase_krw": 753_047,
+            "total_eval_krw": 818_920,
+            "total_unrealized_pnl_krw": 58_745,
+            "total_unrealized_pnl_pct": 7.80,
+            "holdings": holdings,
+            "holdings_count": 1,
+        },
+        today_executions=execs,
+        equity_history=[],
+        all_executions_history=execs,
+        chart_data_uri="data:image/png;base64,AAAA",
+        as_of_date=as_of,
+        generated_at_kst="2026-12-18 21:35:00 KST",
+        strategy_overview=None,
+    )
+    assert 'id="section-unified-summary"' not in html_out
+    s1 = html_out[html_out.index('id="section-holdings"'):html_out.index('id="section-recent-10d"')]
+    s2 = html_out[html_out.index('id="section-recent-10d"'):html_out.index('id="section-daily-equity"')]
+    s4 = html_out[html_out.index('id="section-daily-equity"'):html_out.index('id="section-cumulative-ledger"')]
+    s5 = html_out[html_out.index('id="section-cumulative-ledger"'):]
+    assert "우리넷" in s1
+    assert "59주" in s1
+    assert "<th>매수 기준 (조건식)</th>" in s1
+    assert "미확인 (비인가 수동매매)" in s1
+    assert "2. 최근 10일간 매매완료 종목 (0종목)" in s2
+    assert "최근 10일간 매매완료된 종목이 없습니다." in s2
+    assert "우리넷" not in s2
+    # 4번 그래프 제거 및 5번 보유 중 종목 제외 검증
+    assert "<div class='chart-box'>" not in s4
+    assert "최근 30영업일 내 매매 발생 일자가 없습니다." in s4
+    assert "완결된 누적 체결 내역이 없습니다." in s5
+    assert "우리넷" not in s5
+
+
+def test_sections_1_4_5_buy_criteria_no_chart_traded_days_only_and_completed_cumulative_ledger(
+    tmp_path: Path,
+) -> None:
+    """
+    1번 매수 기준(조건식) 표시(명시 사유 우선 + 전략 기본 조건식 fallback),
+    4번 차트 제거 및 매매 0건 일자 생략,
+    5번 보유 중 종목 제외·완결 거래만 핵심 5개 컬럼(이익가·손절가 포함) 표시 검증.
+    """
+    import json
+
+    as_of = "2026-12-18"
+    ymd = "20261218"
+
+    # 1) daily_rebound_3m_scanner:
+    #    - 005930(보유 중): mock_orders에 reason="M_PATTERN_BREAK" 기록 -> 명시 사유 우선 표시
+    #    - 005380(전량 청산): closed_positions에 tp_price=225000, sl_price=195000 기록 -> 5번 이익가/손절가 표시
+    d_rebound = tmp_path / "daily_rebound_3m_scanner"
+    (d_rebound / "logs").mkdir(parents=True)
+    (d_rebound / "logs" / "rebound_3m_positions.json").write_text(
+        json.dumps(
+            {
+                "strategy_id": "daily_rebound_3m_scanner",
+                "open_positions": {
+                    "005930": {
+                        "ticker": "005930",
+                        "name": "삼성전자",
+                        "qty": 30,
+                        "entry_price": 70000.0,
+                        "tp_price": 71050.0,
+                        "sl_price": 68500.0,
+                        "status": "OPEN",
+                    }
+                },
+                "closed_positions": [
+                    {
+                        "ticker": "005380",
+                        "name": "현대차",
+                        "qty": 10,
+                        "entry_price": 200000.0,
+                        "tp_price": 225000.0,
+                        "sl_price": 195000.0,
+                        "status": "CLOSED",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (d_rebound / "logs" / f"mock_orders_{ymd}.csv").write_text(
+        "timestamp,trade_date,strategy_id,event_type,side,ticker,name,qty,price,order_amount_krw,order_no,status,reason,realized_pnl_krw,realized_pnl_pct\n"
+        "2026-12-18 09:15:00,2026-12-18,daily_rebound_3m_scanner,BUY,BUY,005930,삼성전자,30,70000,2100000,001001,FILLED,M_PATTERN_BREAK,,\n"
+        "2026-12-18 09:20:00,2026-12-18,daily_rebound_3m_scanner,BUY,BUY,005380,현대차,10,200000,2000000,001002,FILLED,M_PATTERN_BREAK,,\n"
+        "2026-12-18 10:05:00,2026-12-18,daily_rebound_3m_scanner,EXIT,SELL,005380,현대차,10,220000,2200000,001003,FILLED,TP_HIT,200000,10.0\n",
+        encoding="utf-8-sig",
+    )
+
+    # 2) weekly_box_master:
+    #    - 000660(보유 중): 사유 필드 없음 -> 전략 대표 조건식("주간 박스 돌파 조건식") 자동 매핑
+    d_weekly = tmp_path / "weekly_box_master"
+    (d_weekly / "logs").mkdir(parents=True)
+    (d_weekly / "logs" / "weekly_master_positions.json").write_text(
+        json.dumps(
+            {
+                "strategy_id": "weekly_box_master",
+                "positions": {
+                    "000660": {"ticker": "000660", "name": "SK하이닉스", "qty": 10, "entry_price": 200000.0, "status": "OPEN"}
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    # 3) geobukseon_line:
+    #    - 030530(보유 중): track="TRACK_A_BREAKOUT" -> 명시 진입 근거 표시
+    #    - 043260(전량 청산): 목표 익절가/손절가 미기록, 실현 이익 +150,000 -> 5번 이익가에 실현 이익 +150,000원, 손절가 '-'
+    d_geobuk = tmp_path / "geobukseon_line"
+    (d_geobuk / "logs").mkdir(parents=True)
+    (d_geobuk / "logs" / "geobukseon_positions.json").write_text(
+        json.dumps(
+            {
+                "strategy_id": "geobukseon_line",
+                "positions": [
+                    {
+                        "ticker": "030530",
+                        "name": "원익홀딩스",
+                        "remaining_qty": 50,
+                        "entry_price": 30000.0,
+                        "status": "OPEN",
+                        "track": "TRACK_A_BREAKOUT",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    holdings = [
+        {"ticker": "005930", "name": "삼성전자", "qty": 30, "tradable_qty": 30, "avg_price": 70000.0, "current_price": 71000.0, "purchase_amount_krw": 2_100_000, "eval_amount_krw": 2_130_000, "unrealized_pnl_krw": 30_000, "unrealized_pnl_pct": 1.43, "weight_pct": 4.2},
+        {"ticker": "000660", "name": "SK하이닉스", "qty": 10, "tradable_qty": 10, "avg_price": 200000.0, "current_price": 202000.0, "purchase_amount_krw": 2_000_000, "eval_amount_krw": 2_020_000, "unrealized_pnl_krw": 20_000, "unrealized_pnl_pct": 1.0, "weight_pct": 4.0},
+        {"ticker": "030530", "name": "원익홀딩스", "qty": 50, "tradable_qty": 50, "avg_price": 30000.0, "current_price": 31000.0, "purchase_amount_krw": 1_500_000, "eval_amount_krw": 1_550_000, "unrealized_pnl_krw": 50_000, "unrealized_pnl_pct": 3.33, "weight_pct": 3.1},
+    ]
+
+    all_execs = [
+        # 2026-12-16: 성호전자 매수·매도 완결 (이익 +150,000, tp/sl 미기록)
+        {"date": "2026-12-16", "exec_time": "09:30:00", "ord_no": "000901", "ticker": "043260", "name": "성호전자", "side": "BUY", "qty": 50, "exec_price": 30000.0, "exec_amount_krw": 1_500_000, "status": "체결"},
+        {"date": "2026-12-16", "exec_time": "14:10:00", "ord_no": "000902", "ticker": "043260", "name": "성호전자", "side": "SELL", "qty": 50, "exec_price": 33000.0, "exec_amount_krw": 1_650_000, "status": "체결"},
+        # 2026-12-18: 삼성전자(보유 중) + 현대차(완결, tp=225000, sl=195000)
+        {"date": "2026-12-18", "exec_time": "09:15:00", "ord_no": "001001", "ticker": "005930", "name": "삼성전자", "side": "BUY", "qty": 30, "exec_price": 70000.0, "exec_amount_krw": 2_100_000, "status": "체결"},
+        {"date": "2026-12-18", "exec_time": "09:20:00", "ord_no": "001002", "ticker": "005380", "name": "현대차", "side": "BUY", "qty": 10, "exec_price": 200000.0, "exec_amount_krw": 2_000_000, "status": "체결"},
+        {"date": "2026-12-18", "exec_time": "10:05:00", "ord_no": "001003", "ticker": "005380", "name": "현대차", "side": "SELL", "qty": 10, "exec_price": 220000.0, "exec_amount_krw": 2_200_000, "status": "체결"},
+    ]
+
+    # 4번 일자별 기록: 12-14, 12-15, 12-17은 무매매(체결 0건) -> 생략! 12-16, 12-18만 표시되어야 함!
+    equity_hist = [
+        {"date": "2026-12-14", "total_equity_krw": 50_000_000, "cash_krw": 50_000_000, "total_purchase_krw": 0, "total_unrealized_pnl_krw": 0, "daily_change_krw": 0, "daily_change_pct": 0.0, "initial_capital_krw": 50_000_000, "cum_return_pct": 0.0, "holdings_count": 0},
+        {"date": "2026-12-15", "total_equity_krw": 50_000_000, "cash_krw": 50_000_000, "total_purchase_krw": 0, "total_unrealized_pnl_krw": 0, "daily_change_krw": 0, "daily_change_pct": 0.0, "initial_capital_krw": 50_000_000, "cum_return_pct": 0.0, "holdings_count": 0},
+        {"date": "2026-12-16", "total_equity_krw": 50_150_000, "cash_krw": 50_150_000, "total_purchase_krw": 0, "total_unrealized_pnl_krw": 0, "daily_change_krw": 150_000, "daily_change_pct": 0.30, "initial_capital_krw": 50_000_000, "cum_return_pct": 0.30, "holdings_count": 0},
+        {"date": "2026-12-17", "total_equity_krw": 50_150_000, "cash_krw": 50_150_000, "total_purchase_krw": 0, "total_unrealized_pnl_krw": 0, "daily_change_krw": 0, "daily_change_pct": 0.0, "initial_capital_krw": 50_000_000, "cum_return_pct": 0.30, "holdings_count": 0},
+        {"date": "2026-12-18", "total_equity_krw": 50_450_000, "cash_krw": 44_750_000, "total_purchase_krw": 5_600_000, "total_unrealized_pnl_krw": 100_000, "daily_change_krw": 300_000, "daily_change_pct": 0.60, "initial_capital_krw": 50_000_000, "cum_return_pct": 0.90, "holdings_count": 3},
+    ]
+
+    strat_ov = ad.collect_strategy_ledgers(
+        as_of_date=as_of,
+        account_holdings=holdings,
+        strategy_dirs={
+            "daily_rebound_3m_scanner": d_rebound,
+            "weekly_box_master": d_weekly,
+            "geobukseon_line": d_geobuk,
+        },
+        synced_ledgers_dir=tmp_path / "empty_ledgers",
+    )
+
+    html_out = ad.render_dashboard_html(
+        account_summary={
+            "account_no_masked": "8123****-01",
+            "total_equity_krw": 50_450_000,
+            "cash_krw": 44_750_000,
+            "deposit_krw": 44_750_000,
+            "d2_deposit_krw": 44_750_000,
+            "total_purchase_krw": 5_600_000,
+            "total_eval_krw": 5_700_000,
+            "total_unrealized_pnl_krw": 100_000,
+            "total_unrealized_pnl_pct": 1.79,
+            "holdings": holdings,
+            "holdings_count": 3,
+        },
+        today_executions=[e for e in all_execs if e["date"] == as_of],
+        equity_history=equity_hist,
+        all_executions_history=all_execs,
+        chart_data_uri="data:image/png;base64,SHOULD_NOT_APPEAR",
+        as_of_date=as_of,
+        generated_at_kst="2026-12-18 21:55:00 KST",
+        strategy_overview=strat_ov,
+    )
+
+    s1 = html_out[html_out.index('id="section-holdings"'):html_out.index('id="section-recent-10d"')]
+    s4 = html_out[html_out.index('id="section-daily-equity"'):html_out.index('id="section-cumulative-ledger"')]
+    s5 = html_out[html_out.index('id="section-cumulative-ledger"'):]
+
+    # [검증 1] 1번 현재 보유 종목: 3개 전략 + 매수 기준(명시 사유 우선 / 기본 조건식 fallback)
+    assert "<th>매수 기준 (조건식)</th>" in s1
+    assert "M_PATTERN_BREAK" in s1
+    assert "주간 박스 돌파 조건식" in s1
+    assert "TRACK_A_BREAKOUT" in s1
+
+    # [검증 2] 4번 최근 30영업일 일자별 결산: 그래프 완전 제거 + 무매매 일자 생략(12-16, 12-18만 표시)
+    assert "data:image/png;base64," not in html_out
+    assert "<div class='chart-box'>" not in s4
+    assert "매매 발생일 2일" in s4
+    assert "2026-12-18" in s4 and "2026-12-16" in s4
+    assert "2026-12-14" not in s4
+    assert "2026-12-15" not in s4
+    assert "2026-12-17" not in s4
+
+    # [검증 3] 5번 누적 체결 원장: 보유 중 종목(삼성전자·SK하이닉스·원익홀딩스) 제외, 완결 거래 2건(현대차·성호전자)만 핵심 5개 컬럼 표시
+    for hdr in ("<th>종목명 (코드)</th>", "<th>매수 가격 / 수량</th>", "<th>매도 가격 / 수량</th>", "<th>이익가</th>", "<th>손절가</th>"):
+        assert hdr in s5
+    assert "<th>주문번호</th>" not in s5
+    assert "삼성전자" not in s5 and "SK하이닉스" not in s5 and "원익홀딩스" not in s5
+    assert "현대차" in s5 and "성호전자" in s5
+    # 현대차: 목표 익절가 225,000원 & 손절 기준가 195,000원
+    assert "225,000원" in s5 and "목표 익절가" in s5
+    assert "195,000원" in s5 and "손절 기준가" in s5
+    # 성호전자: 목표 익절가 미기록 -> 실현 이익 +150,000원 표시
+    assert "+150,000원" in s5 and "실현 이익" in s5
+    tbody_s5 = s5[s5.index("<tbody>"):s5.index("</tbody>")]
+    assert tbody_s5.count("<tr>") == 2
+
+
+def test_dashboard_strategy_limits_fallback_no_file_not_found(tmp_path: Path) -> None:
+    """strategy_limits.json 부재 시에도 FileNotFoundError 없이 내장 기본값(10M) 로드 검증."""
+    limits, src = ad.load_dashboard_strategy_limits(limits_path=tmp_path / "does_not_exist.json")
+    assert limits["total_capital_krw"] == 50_000_000
+    assert limits["strategies"]["daily_rebound_3m_scanner"]["strategy_budget"] == 10_000_000
+    assert limits["strategies"]["weekly_box_master"]["strategy_budget"] == 10_000_000
+    assert limits["strategies"]["geobukseon_line"]["strategy_budget"] == 10_000_000
+    assert src != ""
 
 
 

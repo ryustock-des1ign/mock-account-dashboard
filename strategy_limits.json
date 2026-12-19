@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0",
+  "total_capital_krw": 50000000,
+  "active_strategies_budget_krw": 30000000,
+  "reserve_slot_budget_krw": 20000000,
+  "fee_buffer_ratio": 0.995,
+  "timezone": "Asia/Seoul",
+  "strategies": {
+    "daily_rebound_3m_scanner": {
+      "strategy_id": "daily_rebound_3m_scanner",
+      "strategy_name": "3분봉 단타",
+      "strategy_budget": 10000000,
+      "max_positions": 3,
+      "per_stock_limit": 3300000,
+      "intraday_only": true,
+      "buy_cutoff_time": "14:50",
+      "force_sell_time": "15:15",
+      "final_verify_time": "15:18",
+      "fee_buffer_ratio": 0.995
+    },
+    "weekly_box_master": {
+      "strategy_id": "weekly_box_master",
+      "strategy_name": "주봉 마스터",
+      "strategy_budget": 10000000,
+      "max_positions": 2,
+      "per_stock_limit": 5000000,
+      "intraday_only": false,
+      "fee_buffer_ratio": 0.995
+    },
+    "geobukseon_line": {
+      "strategy_id": "geobukseon_line",
+      "strategy_name": "거북선 라인",
+      "strategy_budget": 10000000,
+      "max_positions": 3,
+      "per_stock_limit": 3300000,
+      "intraday_only": false,
+      "fee_buffer_ratio": 0.995
+    },
+    "default_new_strategy": {
+      "strategy_id": "default_new_strategy",
+      "strategy_name": "신규 전략",
+      "strategy_budget": 10000000,
+      "max_positions": 3,
+      "per_stock_limit": 3300000,
+      "intraday_only": false,
+      "fee_buffer_ratio": 0.995
+    }
+  }
+}

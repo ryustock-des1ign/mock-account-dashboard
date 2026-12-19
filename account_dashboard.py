@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import base64
 from collections import deque
+from copy import deepcopy
 import csv
 from datetime import datetime, timedelta, timezone
 import html as html_lib
@@ -35,6 +36,13 @@ from typing import Any, Callable, Sequence
 from urllib.parse import urlparse
 import webbrowser
 
+try:
+    from zoneinfo import ZoneInfo
+
+    KST: Any = ZoneInfo("Asia/Seoul")
+except Exception:
+    KST = timezone(timedelta(hours=9))
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -43,16 +51,109 @@ import requests
 
 
 # =============================================================================
-# 0. 상수 · 경로 · 보안 가드
+# 0. 상수 · 경로 · 보안 가드 · 공통 한도 설정 로더
 # =============================================================================
-KST = timezone(timedelta(hours=9))
-
 PROJECT_ROOT: Path = Path(__file__).resolve().parent
 ENV_FILE_PATH: Path = PROJECT_ROOT / ".env"
 DATA_DIR: Path = PROJECT_ROOT / "data"
+LEDGERS_DIR: Path = PROJECT_ROOT / "ledgers"
 REPORTS_DIR: Path = PROJECT_ROOT / "reports"
 DOCS_DIR: Path = PROJECT_ROOT / "docs"
 LOGS_DIR: Path = PROJECT_ROOT / "logs"
+
+DEFAULT_STRATEGY_LIMITS: dict[str, Any] = {
+    "schema_version": "1.0",
+    "total_capital_krw": 50_000_000,
+    "active_strategies_budget_krw": 30_000_000,
+    "reserve_slot_budget_krw": 20_000_000,
+    "fee_buffer_ratio": 0.995,
+    "timezone": "Asia/Seoul",
+    "strategies": {
+        "daily_rebound_3m_scanner": {
+            "strategy_id": "daily_rebound_3m_scanner",
+            "strategy_name": "3분봉 단타",
+            "strategy_budget": 10_000_000,
+            "max_positions": 3,
+            "per_stock_limit": 3_300_000,
+            "intraday_only": True,
+            "buy_cutoff_time": "14:50",
+            "force_sell_time": "15:15",
+            "final_verify_time": "15:18",
+            "fee_buffer_ratio": 0.995,
+        },
+        "weekly_box_master": {
+            "strategy_id": "weekly_box_master",
+            "strategy_name": "주봉 마스터",
+            "strategy_budget": 10_000_000,
+            "max_positions": 2,
+            "per_stock_limit": 5_000_000,
+            "intraday_only": False,
+            "fee_buffer_ratio": 0.995,
+        },
+        "geobukseon_line": {
+            "strategy_id": "geobukseon_line",
+            "strategy_name": "거북선 라인",
+            "strategy_budget": 10_000_000,
+            "max_positions": 3,
+            "per_stock_limit": 3_300_000,
+            "intraday_only": False,
+            "fee_buffer_ratio": 0.995,
+        },
+        "default_new_strategy": {
+            "strategy_id": "default_new_strategy",
+            "strategy_name": "신규 전략",
+            "strategy_budget": 10_000_000,
+            "max_positions": 3,
+            "per_stock_limit": 3_300_000,
+            "intraday_only": False,
+            "fee_buffer_ratio": 0.995,
+        },
+    },
+}
+
+
+def load_dashboard_strategy_limits(
+    *,
+    limits_path: Path | str | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Load shared `strategy_limits.json` with standalone local backup & built-in fallback."""
+    candidates: list[tuple[Path, str]] = []
+    if limits_path is not None:
+        p = Path(limits_path)
+        candidates.append((p, f"explicit:{p}"))
+    candidates.append(
+        (PROJECT_ROOT.parent / "_shared" / "strategy_limits.json", "shared:_shared/strategy_limits.json")
+    )
+    candidates.append(
+        (PROJECT_ROOT / "strategy_limits.json", "local_backup:strategy_limits.json")
+    )
+    for path, label in candidates:
+        if path.exists() and path.is_file():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and isinstance(loaded.get("strategies"), dict):
+                    merged = deepcopy(DEFAULT_STRATEGY_LIMITS)
+                    for top_k, top_v in loaded.items():
+                        if top_k != "strategies":
+                            merged[top_k] = top_v
+                    for sk, sv in loaded["strategies"].items():
+                        if isinstance(sv, dict):
+                            base_sv = deepcopy(
+                                merged["strategies"].get(sk)
+                                or merged["strategies"]["default_new_strategy"]
+                            )
+                            base_sv.update(sv)
+                            merged["strategies"][sk] = base_sv
+                    return merged, label
+            except Exception:
+                continue
+    return deepcopy(DEFAULT_STRATEGY_LIMITS), "builtin_default"
+
+
+_LOADED_LIMITS, _LOADED_LIMITS_SOURCE = load_dashboard_strategy_limits()
+DEFAULT_RESERVE_SLOT_CAPITAL_KRW: int = int(
+    _LOADED_LIMITS.get("reserve_slot_budget_krw", 20_000_000)
+)
 
 DEFAULT_TOKEN_CACHE_PATH: Path = DATA_DIR / "kiwoom_mock_token_cache.json"
 DEFAULT_DAILY_EQUITY_CSV: Path = DATA_DIR / "daily_equity_history.csv"
@@ -111,60 +212,126 @@ EXECUTIONS_COLUMNS: list[str] = [
 ]
 
 DEFAULT_RECENT_TRADING_DAYS: int = 10
-DIRECT_STRATEGY_KEY: str = "direct"
-DIRECT_STRATEGY_LABEL: str = "계좌직접"
-DIRECT_STRATEGY_BADGE_CLS: str = "pill-strat-other"
+UNAUTHORIZED_STRATEGY_KEY: str = "unauthorized"
+UNAUTHORIZED_STRATEGY_LABEL: str = "[경고] 비인가 수동매매 감지"
+UNAUTHORIZED_STRATEGY_SHORT_LABEL: str = "비인가 수동매매"
+UNAUTHORIZED_STRATEGY_BADGE_CLS: str = "pill-strat-unauthorized"
+
+# Backward-compatible aliases pointing to unauthorized manual trade classification
+DIRECT_STRATEGY_KEY: str = UNAUTHORIZED_STRATEGY_KEY
+DIRECT_STRATEGY_LABEL: str = UNAUTHORIZED_STRATEGY_LABEL
+DIRECT_STRATEGY_BADGE_CLS: str = UNAUTHORIZED_STRATEGY_BADGE_CLS
+
+SECONDARY_MATCH_WINDOW_SEC: int = 60
+
 _NON_EXEC_STATUSES: frozenset[str] = frozenset(
     {"BLOCKED", "CANCELLED", "CANCELED", "REJECTED", "FAILED", "ERROR", "취소", "거부"}
 )
+
+def _strat_budget(key: str, default_val: int = 10_000_000) -> int:
+    strat_map = _LOADED_LIMITS.get("strategies") or {}
+    entry = strat_map.get(key) or {}
+    return int(entry.get("strategy_budget", default_val))
+
 
 # 3개 전략 통합 원장 스펙 (100% 읽기 전용)
 STRATEGY_REGISTRY: tuple[dict[str, Any], ...] = (
     {
         "key": "daily_rebound_3m_scanner",
         "label": "3분봉 단타",
+        "default_condition": "3분봉 단타 조건식",
         "badge_cls": "pill-strat-rebound",
         "env_var": "DAILY_REBOUND_DIR",
         "rel_candidates": ("../daily_rebound_3m_scanner",),
         "position_files": ("logs/rebound_3m_positions.json",),
+        "standard_ledger_file": "logs/daily_rebound_3m_scanner_ledger.csv",
+        "synced_ledger_file": "daily_rebound_3m_scanner.csv",
         "order_log_glob": "logs/mock_orders_*.csv",
         "extra_ledger_csv": None,
         "daily_report_fmt": None,
-        "default_capital_krw": 15_000_000,
+        "default_capital_krw": _strat_budget("daily_rebound_3m_scanner", 10_000_000),
     },
     {
         "key": "weekly_box_master",
         "label": "주봉 마스터",
+        "default_condition": "주간 박스 돌파 조건식",
         "badge_cls": "pill-strat-weekly",
         "env_var": "WEEKLY_BOX_MASTER_DIR",
         "rel_candidates": ("../weekly_box_master", "../../weekly_box_master"),
         "position_files": ("logs/weekly_master_positions.json", "data/paper_positions.json"),
+        "standard_ledger_file": "logs/weekly_box_master_ledger.csv",
+        "synced_ledger_file": "weekly_box_master.csv",
         "order_log_glob": "logs/mock_orders_*.csv",
         "extra_ledger_csv": "logs/paper_ledger_weekly.csv",
         "daily_report_fmt": None,
-        "default_capital_krw": 15_000_000,
+        "default_capital_krw": _strat_budget("weekly_box_master", 10_000_000),
     },
     {
         "key": "geobukseon_line",
         "label": "거북선 라인",
+        "default_condition": "거북선 라인 조건식",
         "badge_cls": "pill-strat-geobuk",
         "env_var": "GEOBUKSEON_LINE_DIR",
         "rel_candidates": ("../geobukseon_line",),
         "position_files": ("logs/geobukseon_positions.json",),
+        "standard_ledger_file": "logs/geobukseon_line_ledger.csv",
+        "synced_ledger_file": "geobukseon_line.csv",
         "order_log_glob": "logs/mock_orders_*.csv",
         "extra_ledger_csv": None,
         "daily_report_fmt": "reports/daily_mock_{ymd}.md",
-        "default_capital_krw": 15_000_000,
+        "default_capital_krw": _strat_budget("geobukseon_line", 10_000_000),
     },
+)
+
+DEFAULT_CONDITION_BY_STRATEGY_KEY: dict[str, str] = {
+    str(s["key"]): str(s["default_condition"]) for s in STRATEGY_REGISTRY
+}
+DEFAULT_CONDITION_BY_STRATEGY_LABEL: dict[str, str] = {
+    str(s["label"]): str(s["default_condition"]) for s in STRATEGY_REGISTRY
+}
+_GENERIC_REASON_TOKENS: frozenset[str] = frozenset(
+    {"", "BUY", "SELL", "EXIT", "FILLED", "MOCK_FILLED", "DRY_RUN", "OPEN", "CLOSED", "체결", "매수", "매도"}
+)
+_TARGET_PRICE_KEYS: tuple[str, ...] = (
+    "tp_price",
+    "tp1_price",
+    "target_price",
+    "take_profit_price",
+    "profit_price",
+    "profit_target_price",
+)
+_STOP_PRICE_KEYS: tuple[str, ...] = (
+    "sl_price",
+    "hard_stop_price",
+    "stop_price",
+    "stop_loss_price",
+    "m_l2_price",
+    "cut_price",
+)
+_BUY_REASON_KEYS: tuple[str, ...] = (
+    "condition_name",
+    "buy_condition",
+    "entry_reason",
+    "signal_reason",
+    "buy_reason",
+    "reason",
+    "track",
+    "section",
+    "strategy",
+)
+
+AUTHORIZED_STRATEGY_KEYS: frozenset[str] = frozenset(
+    str(s["key"]) for s in STRATEGY_REGISTRY
 )
 
 STRATEGY_FILTER_SPECS: tuple[tuple[str, str, str], ...] = tuple(
     (str(s["key"]), str(s["label"]), str(s["badge_cls"])) for s in STRATEGY_REGISTRY
-) + ((DIRECT_STRATEGY_KEY, DIRECT_STRATEGY_LABEL, DIRECT_STRATEGY_BADGE_CLS),)
+) + ((UNAUTHORIZED_STRATEGY_KEY, UNAUTHORIZED_STRATEGY_SHORT_LABEL, UNAUTHORIZED_STRATEGY_BADGE_CLS),)
 
 _STRATEGY_KEY_BY_LABEL: dict[str, str] = {
     lbl: key for key, lbl, _ in STRATEGY_FILTER_SPECS
 }
+_STRATEGY_KEY_BY_LABEL[UNAUTHORIZED_STRATEGY_LABEL] = UNAUTHORIZED_STRATEGY_KEY
 
 
 class LiveServerBlockedError(RuntimeError):
@@ -1450,8 +1617,24 @@ def _resolve_strategy_base_dir(
     return None
 
 
+def _extract_positive_price(item: dict[str, Any], keys: Sequence[str]) -> float | None:
+    for k in keys:
+        val = _parse_kiwoom_abs_float(item.get(k))
+        if val is not None and val > 0:
+            return round(float(val), 2)
+    return None
+
+
+def _extract_meaningful_reason(item: dict[str, Any], keys: Sequence[str] = _BUY_REASON_KEYS) -> str:
+    for k in keys:
+        txt = str(item.get(k) or "").strip()
+        if txt and txt.upper() not in _GENERIC_REASON_TOKENS:
+            return txt
+    return ""
+
+
 def _parse_positions_json(path: Path) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
-    """Parse strategy position ledger JSON (supports both dict and list `positions` schemas)."""
+    """Parse strategy position ledger JSON (supports `open_positions`, `positions`, and `closed_positions`)."""
     if not path.exists():
         return {}, {}
     try:
@@ -1461,44 +1644,144 @@ def _parse_positions_json(path: Path) -> tuple[dict[str, dict[str, Any]], dict[s
     if not isinstance(raw, dict):
         return {}, {}
 
-    pos_raw = raw.get("positions")
+    pos_raw = raw.get("open_positions") if raw.get("open_positions") is not None else raw.get("positions")
     open_map: dict[str, dict[str, Any]] = {}
+    price_meta: dict[str, dict[str, Any]] = {}
+
+    def _collect_item(item: dict[str, Any], tk_fallback: str = "", *, force_closed: bool = False) -> None:
+        tk = _normalize_ticker(item.get("ticker") or item.get("code") or tk_fallback)
+        if not tk:
+            return
+        tp_px = _extract_positive_price(item, _TARGET_PRICE_KEYS)
+        sl_px = _extract_positive_price(item, _STOP_PRICE_KEYS)
+        reason_txt = _extract_meaningful_reason(item)
+        if tp_px is not None or sl_px is not None or reason_txt:
+            prev_m = price_meta.get(tk) or {}
+            if tp_px is not None:
+                prev_m["target_price"] = tp_px
+            if sl_px is not None:
+                prev_m["stop_price"] = sl_px
+            if reason_txt:
+                prev_m["entry_reason"] = reason_txt
+            price_meta[tk] = prev_m
+
+        if force_closed:
+            return
+        status = str(item.get("status") or "OPEN").upper()
+        qty = int(round(float(item.get("remaining_qty", item.get("qty", 0)) or 0)))
+        if status in ("CLOSED", "EXITED") or qty <= 0:
+            return
+        open_map[tk] = {
+            "ticker": tk,
+            "name": str(item.get("name") or tk).strip(),
+            "qty": qty,
+            "entry_price": float(item.get("entry_price", item.get("avg_price", 0.0)) or 0.0),
+            "entry_date": str(item.get("entry_date") or "").strip(),
+            "entry_time": str(item.get("entry_time") or "").strip(),
+            "track": str(item.get("track") or item.get("strategy") or "").strip(),
+            "entry_reason": reason_txt,
+            "target_price": tp_px,
+            "stop_price": sl_px,
+        }
+
     if isinstance(pos_raw, dict):
         for tk_key, item in pos_raw.items():
-            if not isinstance(item, dict):
-                continue
-            status = str(item.get("status") or "OPEN").upper()
-            qty = int(round(float(item.get("remaining_qty", item.get("qty", 0)) or 0)))
-            if status in ("CLOSED", "EXITED") or qty <= 0:
-                continue
-            tk = _normalize_ticker(item.get("ticker") or item.get("code") or tk_key)
-            if tk:
-                open_map[tk] = {
-                    "ticker": tk,
-                    "name": str(item.get("name") or tk).strip(),
-                    "qty": qty,
-                    "entry_price": float(item.get("entry_price", item.get("avg_price", 0.0)) or 0.0),
-                    "track": str(item.get("track") or item.get("strategy") or "").strip(),
-                }
+            if isinstance(item, dict):
+                _collect_item(item, tk_fallback=str(tk_key))
     elif isinstance(pos_raw, list):
         for item in pos_raw:
-            if not isinstance(item, dict):
-                continue
-            status = str(item.get("status") or "OPEN").upper()
-            qty = int(round(float(item.get("remaining_qty", item.get("qty", 0)) or 0)))
-            if status in ("CLOSED", "EXITED") or qty <= 0:
-                continue
-            tk = _normalize_ticker(item.get("ticker") or item.get("code") or "")
-            if tk:
-                open_map[tk] = {
-                    "ticker": tk,
-                    "name": str(item.get("name") or tk).strip(),
-                    "qty": qty,
-                    "entry_price": float(item.get("entry_price", item.get("avg_price", 0.0)) or 0.0),
-                    "track": str(item.get("track") or item.get("strategy") or "").strip(),
-                }
+            if isinstance(item, dict):
+                _collect_item(item)
 
-    return open_map, raw
+    closed_raw = raw.get("closed_positions")
+    if isinstance(closed_raw, list):
+        for item in closed_raw:
+            if isinstance(item, dict):
+                _collect_item(item, force_closed=True)
+    elif isinstance(closed_raw, dict):
+        for tk_key, item in closed_raw.items():
+            if isinstance(item, dict):
+                _collect_item(item, tk_fallback=str(tk_key), force_closed=True)
+
+    meta_out = dict(raw)
+    meta_out["_parsed_price_meta"] = price_meta
+    return open_map, meta_out
+
+
+def _parse_time_to_seconds(raw: Any) -> int | None:
+    """Convert 'HH:MM:SS' / 'HH:MM' / 'HHMMSS' into seconds since midnight, or None."""
+    formatted = _format_exec_time(raw)
+    if not formatted:
+        return None
+    parts = formatted.split(":")
+    if len(parts) < 2:
+        return None
+    try:
+        hh = int(parts[0])
+        mm = int(parts[1])
+        ss = int(parts[2]) if len(parts) >= 3 else 0
+        if 0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59:
+            return hh * 3600 + mm * 60 + ss
+    except ValueError:
+        return None
+    return None
+
+
+def _parse_standard_ledger_csv(
+    csv_path: Path,
+    *,
+    strategy_key: str,
+    strategy_label: str,
+    badge_cls: str,
+) -> list[dict[str, Any]]:
+    """Parse canonical 10-column standard execution ledger CSV:
+    `date,time,strategy_id,strategy_name,ord_no,code,name,side,qty,price`
+    """
+    if not csv_path.exists():
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as fh:
+            for raw in csv.DictReader(fh):
+                td = str(raw.get("date") or "").strip()[:10]
+                if not td:
+                    continue
+                side = str(raw.get("side") or "").strip().upper()
+                if side not in ("BUY", "SELL"):
+                    continue
+                tk = _normalize_ticker(raw.get("code") or raw.get("ticker") or "")
+                qty = int(round(float(raw.get("qty") or 0)))
+                if not tk or qty <= 0:
+                    continue
+                price = float(raw.get("price") or 0.0)
+                exec_tm = _format_exec_time(raw.get("time") or raw.get("exec_time") or "")
+                ord_no = str(raw.get("ord_no") or raw.get("order_no") or "").strip()
+                out.append(
+                    {
+                        "strategy_key": strategy_key,
+                        "strategy_label": strategy_label,
+                        "badge_cls": badge_cls,
+                        "date": td,
+                        "exec_time": exec_tm,
+                        "ord_no": ord_no,
+                        "ticker": tk,
+                        "name": str(raw.get("name") or tk).strip(),
+                        "side": side,
+                        "qty": qty,
+                        "price": round(price, 2),
+                        "amount_krw": int(round(qty * price)),
+                        "status": "체결",
+                        "is_blocked": False,
+                        "track": "",
+                        "reason": "",
+                        "realized_pnl_krw": None,
+                        "realized_pnl_pct": None,
+                        "ledger_format": "standard",
+                    }
+                )
+    except Exception:
+        return []
+    return out
 
 
 def _parse_strategy_order_csv(
@@ -1540,6 +1823,8 @@ def _parse_strategy_order_csv(
                 pnl_krw = float(pnl_krw_raw) if pnl_krw_raw else None
                 pnl_pct = float(pnl_pct_raw) if pnl_pct_raw else None
                 status = str(raw.get("status") or "").strip()
+                tp_px = _extract_positive_price(raw, _TARGET_PRICE_KEYS)
+                sl_px = _extract_positive_price(raw, _STOP_PRICE_KEYS)
                 out.append(
                     {
                         "strategy_key": strategy_key,
@@ -1560,6 +1845,8 @@ def _parse_strategy_order_csv(
                         "reason": str(raw.get("reason") or raw.get("event_type") or "").strip(),
                         "realized_pnl_krw": pnl_krw,
                         "realized_pnl_pct": pnl_pct,
+                        "target_price": tp_px,
+                        "stop_price": sl_px,
                     }
                 )
     except Exception:
@@ -1589,6 +1876,8 @@ def _parse_weekly_paper_ledger_csv(
                 px = float(raw.get("청산가") or 0.0)
                 pnl_krw = _parse_kiwoom_signed_float(raw.get("원화순손익(원)"))
                 pnl_pct = _parse_kiwoom_signed_float(raw.get("순수익률(%)"))
+                entry_dt = str(raw.get("진입일") or "").strip()[:10]
+                entry_px = float(_parse_kiwoom_abs_float(raw.get("진입가")) or 0.0)
                 out.append(
                     {
                         "strategy_key": strategy_key,
@@ -1609,6 +1898,8 @@ def _parse_weekly_paper_ledger_csv(
                         "reason": str(raw.get("청산사유") or "").strip(),
                         "realized_pnl_krw": pnl_krw,
                         "realized_pnl_pct": pnl_pct,
+                        "entry_date": entry_dt,
+                        "entry_price": round(entry_px, 2),
                     }
                 )
     except Exception:
@@ -1616,58 +1907,175 @@ def _parse_weekly_paper_ledger_csv(
     return out
 
 
+def _derive_open_positions_from_trades(
+    trades: Sequence[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Derive net open positions (BUY - SELL > 0) from standard ledger rows when positions.json is absent."""
+    ordered = sorted(
+        [t for t in trades if not t.get("is_blocked") and t.get("side") in ("BUY", "SELL")],
+        key=lambda r: (
+            str(r.get("date") or ""),
+            str(r.get("exec_time") or ""),
+            0 if r.get("side") == "BUY" else 1,
+            str(r.get("ord_no") or ""),
+        ),
+    )
+    state: dict[str, dict[str, Any]] = {}
+    for t in ordered:
+        tk = _normalize_ticker(t.get("ticker"))
+        qty = int(round(float(t.get("qty") or 0)))
+        px = float(t.get("price") or 0.0)
+        if not tk or qty <= 0:
+            continue
+        cur = state.get(tk)
+        if t["side"] == "BUY":
+            if cur is None or cur["qty"] <= 0:
+                state[tk] = {
+                    "ticker": tk,
+                    "name": str(t.get("name") or tk).strip(),
+                    "qty": qty,
+                    "entry_price": px,
+                    "entry_date": str(t.get("date") or ""),
+                    "entry_time": str(t.get("exec_time") or ""),
+                    "track": str(t.get("track") or ""),
+                }
+            else:
+                new_qty = cur["qty"] + qty
+                new_avg = (
+                    (cur["qty"] * cur["entry_price"] + qty * px) / new_qty
+                    if new_qty > 0 and px > 0
+                    else cur["entry_price"]
+                )
+                cur["qty"] = new_qty
+                cur["entry_price"] = round(new_avg, 2)
+        elif t["side"] == "SELL" and cur is not None:
+            rem = max(0, cur["qty"] - qty)
+            if rem == 0:
+                state.pop(tk, None)
+            else:
+                cur["qty"] = rem
+    return {k: v for k, v in state.items() if int(v.get("qty", 0)) > 0}
+
+
+def _dedup_strategy_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate rows within one strategy (standard ledger + mock_orders CSV) while preserving richest metadata."""
+    by_key: dict[str, dict[str, Any]] = {}
+    blocked_rows: list[dict[str, Any]] = []
+    for r in rows:
+        if r.get("is_blocked"):
+            blocked_rows.append(r)
+            continue
+        okey = _norm_order_no_key(r.get("ord_no"))
+        if okey:
+            key = f"{r['date']}::ORD::{okey}"
+        else:
+            key = (
+                f"{r['date']}::FB::{r.get('exec_time', '')}::{r['ticker']}::"
+                f"{r['side']}::{r['qty']}::{r.get('price', 0)}"
+            )
+        prev = by_key.get(key)
+        if prev is None:
+            by_key[key] = dict(r)
+        else:
+            merged = dict(prev)
+            if not merged.get("exec_time") and r.get("exec_time"):
+                merged["exec_time"] = r["exec_time"]
+            if merged.get("realized_pnl_krw") is None and r.get("realized_pnl_krw") is not None:
+                merged["realized_pnl_krw"] = r["realized_pnl_krw"]
+            if merged.get("realized_pnl_pct") is None and r.get("realized_pnl_pct") is not None:
+                merged["realized_pnl_pct"] = r["realized_pnl_pct"]
+            if not merged.get("reason") and r.get("reason"):
+                merged["reason"] = r["reason"]
+            if not merged.get("track") and r.get("track"):
+                merged["track"] = r["track"]
+            if merged.get("target_price") is None and r.get("target_price") is not None:
+                merged["target_price"] = r["target_price"]
+            if merged.get("stop_price") is None and r.get("stop_price") is not None:
+                merged["stop_price"] = r["stop_price"]
+            if (not merged.get("name") or merged["name"] == merged["ticker"]) and r.get("name"):
+                merged["name"] = r["name"]
+            by_key[key] = merged
+    return list(by_key.values()) + blocked_rows
+
+
 def collect_strategy_ledgers(
     *,
     as_of_date: str,
     account_holdings: Sequence[dict[str, Any]] = (),
     strategy_dirs: dict[str, Path | str] | None = None,
+    synced_ledgers_dir: Path | str | None = None,
     max_recent_trades: int = 30,
 ) -> dict[str, Any]:
-    """Read-only aggregation across daily_rebound_3m_scanner, weekly_box_master, and geobukseon_line."""
+    """Read-only aggregation across daily_rebound_3m_scanner, weekly_box_master, and geobukseon_line.
+
+    Reads synced standard ledgers (`ledgers/<strategy>.csv`), local standard ledgers
+    (`logs/<strategy>_ledger.csv`), legacy `logs/mock_orders_*.csv`, `paper_ledger_weekly.csv`,
+    and strategy `positions.json` files.
+    """
     ymd = as_of_date.replace("-", "")
     holding_px_map: dict[str, float] = {
         _normalize_ticker(h.get("ticker")): float(h.get("current_price") or 0.0)
         for h in account_holdings
         if h.get("ticker")
     }
+    synced_dir = Path(synced_ledgers_dir) if synced_ledgers_dir is not None else LEDGERS_DIR
 
     strategies: list[dict[str, Any]] = []
     ticker_to_strategies: dict[str, list[tuple[str, str]]] = {}
+    ticker_to_strategy_keys: dict[str, list[str]] = {}
+    ticker_to_buy_criteria: dict[str, list[str]] = {}
+    price_targets_by_key: dict[tuple[str, str], dict[str, float]] = {}
+    strategy_open_positions: dict[str, dict[str, dict[str, Any]]] = {}
     order_to_strategy: dict[str, tuple[str, str]] = {}
-    fallback_exec_to_strategy: dict[str, tuple[str, str]] = {}
     all_trades: list[dict[str, Any]] = []
 
     for spec in STRATEGY_REGISTRY:
         key = str(spec["key"])
         label = str(spec["label"])
+        default_cond = str(spec.get("default_condition") or f"{label} 조건식")
         badge_cls = str(spec["badge_cls"])
         base_dir = _resolve_strategy_base_dir(spec, override_dirs=strategy_dirs)
 
         open_map: dict[str, dict[str, Any]] = {}
         ledger_meta: dict[str, Any] = {}
+        has_positions_json = False
         if base_dir is not None:
             for rel_pos in spec.get("position_files") or ():
                 cand = base_dir / rel_pos
                 if cand.exists():
                     open_map, ledger_meta = _parse_positions_json(cand)
+                    has_positions_json = True
                     break
 
-        # Map open holdings to strategy attribution
-        unrealized_krw = 0.0
-        for tk, pinfo in open_map.items():
-            ticker_to_strategies.setdefault(tk, []).append((label, badge_cls))
-            cur_px = holding_px_map.get(tk)
-            if cur_px and cur_px > 0 and pinfo["entry_price"] > 0:
-                unrealized_krw += (cur_px - pinfo["entry_price"]) * pinfo["qty"]
+        raw_strat_rows: list[dict[str, Any]] = []
+        has_synced_ledger = False
 
-        # Read recent mock_orders_*.csv (last 20 files) + optional weekly paper ledger
-        strat_rows: list[dict[str, Any]] = []
+        # 1) Synced standard ledger inside mock_account_dashboard/ledgers/<key>.csv
+        synced_fname = str(spec.get("synced_ledger_file") or f"{key}.csv")
+        synced_path = synced_dir / synced_fname
+        if synced_path.exists() and synced_path.is_file():
+            has_synced_ledger = True
+            raw_strat_rows.extend(
+                _parse_standard_ledger_csv(
+                    synced_path, strategy_key=key, strategy_label=label, badge_cls=badge_cls
+                )
+            )
+
+        # 2) Local strategy directory files (standard ledger + mock_orders + optional weekly paper ledger)
         if base_dir is not None:
+            std_rel = str(spec.get("standard_ledger_file") or f"logs/{key}_ledger.csv")
+            std_local = base_dir / std_rel
+            if std_local.exists() and std_local.is_file():
+                raw_strat_rows.extend(
+                    _parse_standard_ledger_csv(
+                        std_local, strategy_key=key, strategy_label=label, badge_cls=badge_cls
+                    )
+                )
             glob_pat = str(spec.get("order_log_glob") or "")
             if glob_pat:
                 csv_files = sorted(base_dir.glob(glob_pat))[-20:]
                 for cf in csv_files:
-                    strat_rows.extend(
+                    raw_strat_rows.extend(
                         _parse_strategy_order_csv(
                             cf, strategy_key=key, strategy_label=label, badge_cls=badge_cls
                         )
@@ -1676,11 +2084,66 @@ def collect_strategy_ledgers(
             if extra_rel:
                 extra_p = base_dir / str(extra_rel)
                 if extra_p.exists():
-                    strat_rows.extend(
+                    raw_strat_rows.extend(
                         _parse_weekly_paper_ledger_csv(
                             extra_p, strategy_key=key, strategy_label=label, badge_cls=badge_cls
                         )
                     )
+
+        strat_rows = _dedup_strategy_rows(raw_strat_rows)
+
+        # If positions.json is unavailable (e.g. GitHub Actions with synced ledger), derive open positions from ledger
+        if not has_positions_json and strat_rows:
+            open_map = _derive_open_positions_from_trades(strat_rows)
+
+        strategy_open_positions[key] = dict(open_map)
+
+        # Record target_price / stop_price from positions JSON (open + closed) and strategy order CSVs
+        pos_price_meta: dict[str, dict[str, Any]] = dict(ledger_meta.get("_parsed_price_meta") or {})
+        for tk_m, pm in pos_price_meta.items():
+            entry_pt = price_targets_by_key.setdefault((key, tk_m), {})
+            if pm.get("target_price") is not None:
+                entry_pt["target_price"] = float(pm["target_price"])
+            if pm.get("stop_price") is not None:
+                entry_pt["stop_price"] = float(pm["stop_price"])
+
+        buy_reason_by_tk: dict[str, str] = {}
+        for r in sorted(
+            strat_rows,
+            key=lambda x: (str(x.get("date") or ""), str(x.get("exec_time") or "")),
+        ):
+            if r.get("is_blocked"):
+                continue
+            tk_r = _normalize_ticker(r.get("ticker"))
+            if not tk_r:
+                continue
+            if r.get("target_price") is not None or r.get("stop_price") is not None:
+                entry_pt = price_targets_by_key.setdefault((key, tk_r), {})
+                if r.get("target_price") is not None:
+                    entry_pt["target_price"] = float(r["target_price"])
+                if r.get("stop_price") is not None:
+                    entry_pt["stop_price"] = float(r["stop_price"])
+            if r.get("side") == "BUY":
+                br = _extract_meaningful_reason(r, ("reason", "track"))
+                if br:
+                    buy_reason_by_tk[tk_r] = br
+
+        # Map open holdings to strategy attribution & buy criteria
+        unrealized_krw = 0.0
+        for tk, pinfo in open_map.items():
+            ticker_to_strategies.setdefault(tk, []).append((label, badge_cls))
+            ticker_to_strategy_keys.setdefault(tk, []).append(key)
+            crit = (
+                _extract_meaningful_reason(pinfo, ("entry_reason", "track"))
+                or buy_reason_by_tk.get(tk)
+                or default_cond
+            )
+            crit_list = ticker_to_buy_criteria.setdefault(tk, [])
+            if crit not in crit_list:
+                crit_list.append(crit)
+            cur_px = holding_px_map.get(tk)
+            if cur_px and cur_px > 0 and pinfo["entry_price"] > 0:
+                unrealized_krw += (cur_px - pinfo["entry_price"]) * pinfo["qty"]
 
         today_rows = [r for r in strat_rows if r["date"] == as_of_date]
         today_buys = sum(1 for r in today_rows if r["side"] == "BUY" and not r["is_blocked"])
@@ -1705,27 +2168,13 @@ def collect_strategy_ledgers(
             okey = _norm_order_no_key(r["ord_no"])
             if okey:
                 order_to_strategy[f"{r['date']}::{okey}"] = (label, badge_cls)
-            if r["ticker"] and r["side"]:
-                fallback_exec_to_strategy[f"{r['date']}::{r['ticker']}::{r['side']}"] = (
-                    label,
-                    badge_cls,
-                )
 
-        # Resolve allocated capital from ledger metadata or default
-        budget_policy = ledger_meta.get("budget_policy") if isinstance(ledger_meta, dict) else None
-        alloc_cap = int(
-            round(
-                float(
-                    ledger_meta.get("allocated_capital_krw")
-                    or (budget_policy.get("strategy_budget_krw") if isinstance(budget_policy, dict) else 0)
-                    or spec["default_capital_krw"]
-                )
-            )
-        )
+        # Authoritative strategy budget from `_shared/strategy_limits.json` (10,000,000 KRW per strategy)
+        alloc_cap = int(spec["default_capital_krw"])
         updated_at = str(
             ledger_meta.get("updated_at_kst")
             or ledger_meta.get("updated_at")
-            or ""
+            or ("원장동기화" if has_synced_ledger else "")
         ).strip()
 
         report_name = ""
@@ -1735,13 +2184,16 @@ def collect_strategy_ledgers(
             if rp.exists():
                 report_name = rp.name
 
+        total_pnl_i = int(round(today_realized_krw + unrealized_krw))
+        return_pct = round((total_pnl_i / alloc_cap) * 100.0, 2) if alloc_cap > 0 else 0.0
+
         strategies.append(
             {
                 "key": key,
                 "label": label,
                 "badge_cls": badge_cls,
-                "connected": base_dir is not None,
-                "base_dir": str(base_dir) if base_dir is not None else "",
+                "connected": (base_dir is not None) or has_synced_ledger,
+                "base_dir": str(base_dir) if base_dir is not None else (str(synced_path) if has_synced_ledger else ""),
                 "allocated_capital_krw": alloc_cap,
                 "open_positions_count": len(open_map),
                 "open_names": [f"{p['name']}({p['qty']}주)" for p in open_map.values()],
@@ -1750,7 +2202,8 @@ def collect_strategy_ledgers(
                 "today_blocked": today_blocked,
                 "today_realized_pnl_krw": int(round(today_realized_krw)),
                 "unrealized_pnl_krw": int(round(unrealized_krw)),
-                "total_pnl_krw": int(round(today_realized_krw + unrealized_krw)),
+                "total_pnl_krw": total_pnl_i,
+                "return_pct": return_pct,
                 "updated_at": updated_at,
                 "daily_report_name": report_name,
             }
@@ -1764,15 +2217,19 @@ def collect_strategy_ledgers(
     return {
         "strategies": strategies,
         "ticker_to_strategies": ticker_to_strategies,
+        "ticker_to_strategy_keys": ticker_to_strategy_keys,
+        "ticker_to_buy_criteria": ticker_to_buy_criteria,
+        "price_targets_by_key": price_targets_by_key,
+        "strategy_open_positions": strategy_open_positions,
         "order_to_strategy": order_to_strategy,
-        "fallback_exec_to_strategy": fallback_exec_to_strategy,
+        "fallback_exec_to_strategy": {},
         "recent_strategy_trades": all_trades[:max_recent_trades],
         "all_strategy_trades": all_trades,
     }
 
 
 def _strategy_key_from_label(label: str) -> str:
-    return _STRATEGY_KEY_BY_LABEL.get(str(label or "").strip(), DIRECT_STRATEGY_KEY)
+    return _STRATEGY_KEY_BY_LABEL.get(str(label or "").strip(), UNAUTHORIZED_STRATEGY_KEY)
 
 
 def build_recent_10d_trades(
@@ -1787,14 +2244,11 @@ def build_recent_10d_trades(
     """
     최근 N거래일(기본 10거래일, 최소 12~14 캘린더일)의 전체 매수·매도 체결 내역을 통합 집계한다.
 
-    결합 우선순위 및 중복 제거 규칙:
-      1. 누적 원장(cached_executions) + 키움 API 10거래일 조회(api_executions)를
-         (일자, 정규화 주문번호) 기준으로 병합(최신 API 응답 우선).
-      2. 3개 전략 로컬 원장(mock_orders_*.csv, paper_ledger_weekly.csv)에서
-         전략 배지·실현손익(원/%)·사유를 주문번호 또는 (일자, 종목코드, 구분)으로 매칭 보강.
-      3. 키움 API 과거 일자 조회가 미지원/실패해 누락된 로컬 전략 체결 건도
-         중복 없이 결합해 최근 10일 매매 기록 누락을 원천 차단.
-      4. 실현손익이 비어 있는 매도 건은 과거~당일 체결 이력의 이동평균 매입단가로 자동 추정.
+    2단계 원장 매칭 및 비인가 수동매매 감지 규칙:
+      1. 1차 매칭: 키움 체결 내역 `ord_no`와 전략 원장 `ord_no` 일치 (앞자리 0 패딩 제거 등 정규화)
+      2. 2차 보조 매칭: 1차 실패 시 `일자 + 종목코드 + 매수/매도 구분 + 수량 + 체결시각(±60초 이내)`
+         조합이 모두 일치하는 미매칭 전략 원장 행과 자동 매칭 (시각 차 최소 우선).
+      3. 1·2차 매칭 모두 실패 시 `[경고] 비인가 수동매매 감지`로 분류하고 3개 전략 합산 손익에서 분리.
     """
     target_dates_ymd = get_recent_business_dates(as_of_date, trading_days=trading_days)
     window_start = _format_iso_date(target_dates_ymd[-1])
@@ -1806,9 +2260,6 @@ def build_recent_10d_trades(
 
     strat_ov = strategy_overview or {}
     ord_strat_map: dict[str, tuple[str, str]] = dict(strat_ov.get("order_to_strategy") or {})
-    fb_strat_map: dict[str, tuple[str, str]] = dict(
-        strat_ov.get("fallback_exec_to_strategy") or {}
-    )
     raw_strat_trades: list[dict[str, Any]] = list(
         strat_ov.get("all_strategy_trades")
         if strat_ov.get("all_strategy_trades") is not None
@@ -1818,7 +2269,7 @@ def build_recent_10d_trades(
     # 1) 전략 CSV 유효 체결 건 필터링 및 인덱스 구성
     strat_trades_in_window: list[dict[str, Any]] = []
     strat_by_ord: dict[str, int] = {}
-    strat_by_dt_tk_side: dict[str, list[int]] = {}
+    strat_by_dt_tk_side_qty: dict[str, list[int]] = {}
     for st in raw_strat_trades:
         dt = str(st.get("date") or "").strip()[:10]
         if not _in_window(dt):
@@ -1840,7 +2291,7 @@ def build_recent_10d_trades(
         okey = _norm_order_no_key(st.get("ord_no"))
         if okey:
             strat_by_ord[f"{dt}::{okey}"] = idx
-        strat_by_dt_tk_side.setdefault(f"{dt}::{tk}::{side}", []).append(idx)
+        strat_by_dt_tk_side_qty.setdefault(f"{dt}::{tk}::{side}::{qty}", []).append(idx)
 
     # 2) 캐시 원장 + 키움 API 10거래일 체결 병합 (일자+주문번호 중복 제거)
     merged_by_key: dict[str, dict[str, Any]] = {}
@@ -1880,9 +2331,11 @@ def build_recent_10d_trades(
                 "exec_price": px,
                 "exec_amount_krw": amt,
                 "status": status_raw or "체결",
-                "strategy_key": DIRECT_STRATEGY_KEY,
-                "strategy_label": DIRECT_STRATEGY_LABEL,
-                "badge_cls": DIRECT_STRATEGY_BADGE_CLS,
+                "strategy_key": UNAUTHORIZED_STRATEGY_KEY,
+                "strategy_label": UNAUTHORIZED_STRATEGY_LABEL,
+                "badge_cls": UNAUTHORIZED_STRATEGY_BADGE_CLS,
+                "is_unauthorized": True,
+                "match_tier": "unmatched",
                 "realized_pnl_krw": (
                     float(item["realized_pnl_krw"])
                     if item.get("realized_pnl_krw") is not None
@@ -1902,31 +2355,48 @@ def build_recent_10d_trades(
     _ingest_kiwoom_like(cached_executions, "history_csv")
     _ingest_kiwoom_like(api_executions, "kiwoom_api")
 
-    # 3) 키움/캐시 체결에 전략 배지 · 실현손익 매칭 보강
+    # 3) 2단계 원장 매칭 (1차: 정규화 ord_no / 2차: 일자+종목코드+구분+수량+시각 ±60초)
     matched_strat_indices: set[int] = set()
     for rec in merged_by_key.values():
         dt = rec["date"]
         okey = _norm_order_no_key(rec["ord_no"])
         hit_idx: int | None = None
+        match_tier = "unmatched"
+
+        # Tier 1: Normalized ord_no match
         if okey and f"{dt}::{okey}" in strat_by_ord:
             hit_idx = strat_by_ord[f"{dt}::{okey}"]
+            match_tier = "tier1_ord_no"
         else:
-            cand_list = strat_by_dt_tk_side.get(f"{dt}::{rec['ticker']}::{rec['side']}") or []
+            # Tier 2: Date + Ticker + Side + Qty + Time within ±60 seconds
+            cand_key = f"{dt}::{rec['ticker']}::{rec['side']}::{rec['qty']}"
+            cand_list = strat_by_dt_tk_side_qty.get(cand_key) or []
             unmatched = [i for i in cand_list if i not in matched_strat_indices]
-            if unmatched:
-                exact_qty = [
-                    i
-                    for i in unmatched
-                    if int(round(float(strat_trades_in_window[i].get("qty") or 0))) == rec["qty"]
-                ]
-                hit_idx = exact_qty[0] if exact_qty else unmatched[0]
+            rec_sec = _parse_time_to_seconds(rec.get("exec_time"))
+            if unmatched and rec_sec is not None:
+                best_idx: int | None = None
+                best_diff: int = SECONDARY_MATCH_WINDOW_SEC + 1
+                for idx_c in unmatched:
+                    st_sec = _parse_time_to_seconds(strat_trades_in_window[idx_c].get("exec_time"))
+                    if st_sec is None:
+                        continue
+                    diff = abs(rec_sec - st_sec)
+                    if diff <= SECONDARY_MATCH_WINDOW_SEC and diff < best_diff:
+                        best_diff = diff
+                        best_idx = idx_c
+                if best_idx is not None:
+                    hit_idx = best_idx
+                    match_tier = "tier2_composite_60s"
 
         if hit_idx is not None:
             matched_strat_indices.add(hit_idx)
             st = strat_trades_in_window[hit_idx]
-            rec["strategy_key"] = str(st.get("strategy_key") or DIRECT_STRATEGY_KEY)
-            rec["strategy_label"] = str(st.get("strategy_label") or DIRECT_STRATEGY_LABEL)
-            rec["badge_cls"] = str(st.get("badge_cls") or DIRECT_STRATEGY_BADGE_CLS)
+            skey = str(st.get("strategy_key") or UNAUTHORIZED_STRATEGY_KEY)
+            rec["strategy_key"] = skey
+            rec["strategy_label"] = str(st.get("strategy_label") or UNAUTHORIZED_STRATEGY_LABEL)
+            rec["badge_cls"] = str(st.get("badge_cls") or UNAUTHORIZED_STRATEGY_BADGE_CLS)
+            rec["is_unauthorized"] = skey not in AUTHORIZED_STRATEGY_KEYS
+            rec["match_tier"] = match_tier
             if rec["realized_pnl_krw"] is None and st.get("realized_pnl_krw") is not None:
                 rec["realized_pnl_krw"] = float(st["realized_pnl_krw"])
             if rec["realized_pnl_pct"] is None and st.get("realized_pnl_pct") is not None:
@@ -1935,16 +2405,17 @@ def build_recent_10d_trades(
                 rec["reason"] = str(st.get("reason") or st.get("track") or "").strip()
             continue
 
-        # all_strategy_trades가 비어 있고 lookup map만 전달된 경우 방어
+        # all_strategy_trades가 비어 있고 ord_no 매핑만 전달된 경우(1차 매칭만 허용)
         map_hit = ord_strat_map.get(f"{dt}::{okey}") if okey else None
-        if map_hit is None:
-            map_hit = fb_strat_map.get(f"{dt}::{rec['ticker']}::{rec['side']}")
         if map_hit is not None:
+            skey = _strategy_key_from_label(map_hit[0])
             rec["strategy_label"] = str(map_hit[0])
             rec["badge_cls"] = str(map_hit[1])
-            rec["strategy_key"] = _strategy_key_from_label(map_hit[0])
+            rec["strategy_key"] = skey
+            rec["is_unauthorized"] = skey not in AUTHORIZED_STRATEGY_KEYS
+            rec["match_tier"] = "tier1_ord_no"
 
-    # 4) 키움 API에 누락된 로컬 전략 CSV 매매 건 결합 (중복 방지)
+    # 4) 키움 API에 누락된 로컬/동기화 전략 CSV 매매 건 결합 (중복 방지)
     for idx, st in enumerate(strat_trades_in_window):
         if idx in matched_strat_indices:
             continue
@@ -1960,18 +2431,22 @@ def build_recent_10d_trades(
         # 동일 주문번호가 이미 병합 테이블에 있으면 누락된 손익/전략만 보강
         if okey and f"{dt}::ORD::{okey}" in merged_by_key:
             ex = merged_by_key[f"{dt}::ORD::{okey}"]
-            if ex["strategy_key"] == DIRECT_STRATEGY_KEY:
-                ex["strategy_key"] = str(st.get("strategy_key") or DIRECT_STRATEGY_KEY)
-                ex["strategy_label"] = str(st.get("strategy_label") or DIRECT_STRATEGY_LABEL)
-                ex["badge_cls"] = str(st.get("badge_cls") or DIRECT_STRATEGY_BADGE_CLS)
+            if ex["strategy_key"] == UNAUTHORIZED_STRATEGY_KEY:
+                skey = str(st.get("strategy_key") or UNAUTHORIZED_STRATEGY_KEY)
+                ex["strategy_key"] = skey
+                ex["strategy_label"] = str(st.get("strategy_label") or UNAUTHORIZED_STRATEGY_LABEL)
+                ex["badge_cls"] = str(st.get("badge_cls") or UNAUTHORIZED_STRATEGY_BADGE_CLS)
+                ex["is_unauthorized"] = skey not in AUTHORIZED_STRATEGY_KEYS
+                ex["match_tier"] = "tier1_ord_no"
             if ex["realized_pnl_krw"] is None and st.get("realized_pnl_krw") is not None:
                 ex["realized_pnl_krw"] = float(st["realized_pnl_krw"])
             if ex["realized_pnl_pct"] is None and st.get("realized_pnl_pct") is not None:
                 ex["realized_pnl_pct"] = float(st["realized_pnl_pct"])
             continue
 
-        # 주문번호가 없는 CSV(paper_ledger_weekly.csv 등)는 (일자, 종목, 구분, 수량) 동일 행과 병합
+        # 주문번호가 없는 전략 보조 원장(paper_ledger_weekly.csv 등)은 같은 전략의 동일 (일자, 종목, 구분, 수량) 행과 병합
         if not okey:
+            st_key = str(st.get("strategy_key") or UNAUTHORIZED_STRATEGY_KEY)
             dup_target: dict[str, Any] | None = None
             for ex in merged_by_key.values():
                 if (
@@ -1979,26 +2454,24 @@ def build_recent_10d_trades(
                     and ex["ticker"] == tk
                     and ex["side"] == side
                     and ex["qty"] == qty
+                    and ex["strategy_key"] == st_key
                 ):
                     dup_target = ex
                     break
             if dup_target is not None:
-                if dup_target["strategy_key"] == DIRECT_STRATEGY_KEY:
-                    dup_target["strategy_key"] = str(st.get("strategy_key") or DIRECT_STRATEGY_KEY)
-                    dup_target["strategy_label"] = str(
-                        st.get("strategy_label") or DIRECT_STRATEGY_LABEL
-                    )
-                    dup_target["badge_cls"] = str(
-                        st.get("badge_cls") or DIRECT_STRATEGY_BADGE_CLS
-                    )
                 if dup_target["realized_pnl_krw"] is None and st.get("realized_pnl_krw") is not None:
                     dup_target["realized_pnl_krw"] = float(st["realized_pnl_krw"])
                 if dup_target["realized_pnl_pct"] is None and st.get("realized_pnl_pct") is not None:
                     dup_target["realized_pnl_pct"] = float(st["realized_pnl_pct"])
+                if not dup_target.get("entry_date") and st.get("entry_date"):
+                    dup_target["entry_date"] = str(st["entry_date"])
+                if not dup_target.get("entry_price") and st.get("entry_price"):
+                    dup_target["entry_price"] = float(st["entry_price"])
                 if not dup_target["reason"]:
                     dup_target["reason"] = str(st.get("reason") or st.get("track") or "").strip()
                 continue
 
+        skey = str(st.get("strategy_key") or UNAUTHORIZED_STRATEGY_KEY)
         rec = {
             "date": dt,
             "exec_time": str(st.get("exec_time") or "").strip(),
@@ -2011,15 +2484,19 @@ def build_recent_10d_trades(
             "exec_price": px,
             "exec_amount_krw": amt,
             "status": str(st.get("status") or "체결").strip(),
-            "strategy_key": str(st.get("strategy_key") or DIRECT_STRATEGY_KEY),
-            "strategy_label": str(st.get("strategy_label") or DIRECT_STRATEGY_LABEL),
-            "badge_cls": str(st.get("badge_cls") or DIRECT_STRATEGY_BADGE_CLS),
+            "strategy_key": skey,
+            "strategy_label": str(st.get("strategy_label") or UNAUTHORIZED_STRATEGY_LABEL),
+            "badge_cls": str(st.get("badge_cls") or UNAUTHORIZED_STRATEGY_BADGE_CLS),
+            "is_unauthorized": skey not in AUTHORIZED_STRATEGY_KEYS,
+            "match_tier": "strategy_ledger_only",
             "realized_pnl_krw": (
                 float(st["realized_pnl_krw"]) if st.get("realized_pnl_krw") is not None else None
             ),
             "realized_pnl_pct": (
                 float(st["realized_pnl_pct"]) if st.get("realized_pnl_pct") is not None else None
             ),
+            "entry_date": str(st.get("entry_date") or "").strip(),
+            "entry_price": float(st.get("entry_price") or 0.0),
             "pnl_estimated": False,
             "reason": str(st.get("reason") or st.get("track") or "").strip(),
             "source": "strategy_csv",
@@ -2095,7 +2572,7 @@ def build_recent_10d_trades(
             rem_qty = max(0, cur_qty - q)
             pos_state[tk] = (rem_qty, avg_cost if rem_qty > 0 else 0.0)
 
-    # 6) 최신순 정렬 및 요약 통계 산출
+    # 6) 최신순 정렬 및 요약 통계 산출 (3개 인가 전략 손익 vs 비인가 수동매매 손익 분리)
     trades = list(merged_by_key.values())
     trades.sort(
         key=lambda r: (
@@ -2114,12 +2591,19 @@ def build_recent_10d_trades(
     sell_count = 0
     buy_amount_krw = 0
     sell_amount_krw = 0
-    realized_pnl_sum = 0.0
-    realized_pnl_count = 0
+    authorized_realized_pnl_sum = 0.0
+    authorized_realized_pnl_count = 0
+    unauthorized_realized_pnl_sum = 0.0
+    unauthorized_realized_pnl_count = 0
+    unauthorized_trade_count = 0
 
     for t in trades:
-        sk = str(t.get("strategy_key") or DIRECT_STRATEGY_KEY)
+        sk = str(t.get("strategy_key") or UNAUTHORIZED_STRATEGY_KEY)
+        is_unauth = sk not in AUTHORIZED_STRATEGY_KEYS
+        t["is_unauthorized"] = is_unauth
         strategy_counts[sk] = strategy_counts.get(sk, 0) + 1
+        if is_unauth:
+            unauthorized_trade_count += 1
         if t["side"] == "BUY":
             buy_count += 1
             buy_amount_krw += int(t["exec_amount_krw"])
@@ -2127,8 +2611,12 @@ def build_recent_10d_trades(
             sell_count += 1
             sell_amount_krw += int(t["exec_amount_krw"])
         if t.get("realized_pnl_krw") is not None:
-            realized_pnl_sum += float(t["realized_pnl_krw"])
-            realized_pnl_count += 1
+            if is_unauth:
+                unauthorized_realized_pnl_sum += float(t["realized_pnl_krw"])
+                unauthorized_realized_pnl_count += 1
+            else:
+                authorized_realized_pnl_sum += float(t["realized_pnl_krw"])
+                authorized_realized_pnl_count += 1
 
     meta = dict(api_query_meta or {})
     return {
@@ -2140,14 +2628,882 @@ def build_recent_10d_trades(
         "sell_count": sell_count,
         "buy_amount_krw": buy_amount_krw,
         "sell_amount_krw": sell_amount_krw,
-        "realized_pnl_krw": int(round(realized_pnl_sum)),
-        "has_realized_pnl": realized_pnl_count > 0,
+        # 3개 인가 전략 실현손익 (비인가 수동매매 제외)
+        "realized_pnl_krw": int(round(authorized_realized_pnl_sum)),
+        "has_realized_pnl": authorized_realized_pnl_count > 0,
+        # 비인가 수동매매 분리 집계
+        "unauthorized_trade_count": unauthorized_trade_count,
+        "unauthorized_realized_pnl_krw": int(round(unauthorized_realized_pnl_sum)),
+        "has_unauthorized_realized_pnl": unauthorized_realized_pnl_count > 0,
         "strategy_counts": strategy_counts,
         "api_queried_days": int(meta.get("queried_days", 0)),
         "api_succeeded_days": int(meta.get("succeeded_days", 0)),
         "api_failed_dates": list(meta.get("failed_dates") or []),
         "trades": trades,
     }
+
+
+def build_unified_trade_summary(
+    *,
+    account_holdings: Sequence[dict[str, Any]],
+    recent_trades: Sequence[dict[str, Any]],
+    all_executions_history: Sequence[dict[str, Any]] = (),
+    strategy_overview: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build unified per-(strategy, ticker) trade summary rows combining buys, sells, holdings, and PnL.
+
+    Also detects unauthorized holdings (present in account balance but absent from all strategy ledgers)
+    and computes separated unauthorized PnL metrics.
+    """
+    strat_ov = strategy_overview or {}
+    strat_open_map: dict[str, dict[str, dict[str, Any]]] = dict(
+        strat_ov.get("strategy_open_positions") or {}
+    )
+    ticker_strat_keys: dict[str, list[str]] = dict(
+        strat_ov.get("ticker_to_strategy_keys") or {}
+    )
+    spec_by_key: dict[str, dict[str, Any]] = {
+        str(s["key"]): s for s in STRATEGY_REGISTRY
+    }
+
+    holdings_by_ticker: dict[str, dict[str, Any]] = {
+        _normalize_ticker(h.get("ticker")): h
+        for h in account_holdings
+        if h.get("ticker") and int(h.get("qty") or 0) > 0
+    }
+
+    # Backfill earliest buy date/time from all_executions_history for older open holdings
+    earliest_buy_by_ticker: dict[str, tuple[str, str]] = {}
+    for ex in sorted(
+        all_executions_history,
+        key=lambda r: (str(r.get("date") or ""), str(r.get("exec_time") or "")),
+    ):
+        if str(ex.get("side") or "").upper() != "BUY":
+            continue
+        tk = _normalize_ticker(ex.get("ticker"))
+        if tk and tk not in earliest_buy_by_ticker:
+            earliest_buy_by_ticker[tk] = (
+                str(ex.get("date") or "").strip(),
+                str(ex.get("exec_time") or "").strip(),
+            )
+
+    # Group recent trades by (strategy_key, ticker)
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def _ensure_group(skey: str, tk: str, name: str) -> dict[str, Any]:
+        gkey = (skey, tk)
+        if gkey not in groups:
+            if skey in spec_by_key:
+                slbl = str(spec_by_key[skey]["label"])
+                bcls = str(spec_by_key[skey]["badge_cls"])
+                is_unauth = False
+            else:
+                slbl = UNAUTHORIZED_STRATEGY_LABEL
+                bcls = UNAUTHORIZED_STRATEGY_BADGE_CLS
+                is_unauth = True
+            groups[gkey] = {
+                "strategy_key": skey,
+                "strategy_label": slbl,
+                "badge_cls": bcls,
+                "is_unauthorized": is_unauth,
+                "ticker": tk,
+                "name": name or tk,
+                "buys": [],
+                "sells": [],
+                "realized_pnl_krw": 0.0,
+                "has_realized_pnl": False,
+                "latest_activity_dt": "",
+            }
+        elif name and groups[gkey]["name"] == tk:
+            groups[gkey]["name"] = name
+        return groups[gkey]
+
+    for tr in recent_trades:
+        skey = str(tr.get("strategy_key") or UNAUTHORIZED_STRATEGY_KEY)
+        tk = _normalize_ticker(tr.get("ticker"))
+        if not tk:
+            continue
+        grp = _ensure_group(skey, tk, str(tr.get("name") or tk))
+        dt_full = f"{tr.get('date', '')} {tr.get('exec_time', '')}".strip()
+        if dt_full > grp["latest_activity_dt"]:
+            grp["latest_activity_dt"] = dt_full
+        if tr.get("side") == "BUY":
+            grp["buys"].append(tr)
+        elif tr.get("side") == "SELL":
+            grp["sells"].append(tr)
+            if tr.get("realized_pnl_krw") is not None:
+                grp["realized_pnl_krw"] += float(tr["realized_pnl_krw"])
+                grp["has_realized_pnl"] = True
+
+    # Ensure every current holding appears in its owning strategy (or unauthorized if not in any strategy ledger)
+    unauthorized_holdings: list[dict[str, Any]] = []
+    unauthorized_unrealized_pnl_krw = 0.0
+
+    for tk, h in holdings_by_ticker.items():
+        owners = list(ticker_strat_keys.get(tk) or [])
+        if not owners:
+            # Also check if an authorized strategy has net positive BUY-SELL in recent trades
+            for skey in AUTHORIZED_STRATEGY_KEYS:
+                if (skey, tk) in groups:
+                    b_q = sum(int(x.get("qty") or 0) for x in groups[(skey, tk)]["buys"])
+                    s_q = sum(int(x.get("qty") or 0) for x in groups[(skey, tk)]["sells"])
+                    if b_q > s_q:
+                        owners.append(skey)
+        if not owners:
+            unauthorized_holdings.append(h)
+            unauthorized_unrealized_pnl_krw += float(h.get("unrealized_pnl_krw") or 0.0)
+            _ensure_group(UNAUTHORIZED_STRATEGY_KEY, tk, str(h.get("name") or tk))
+        else:
+            for skey in owners:
+                _ensure_group(skey, tk, str(h.get("name") or tk))
+
+    # Build final summary rows
+    rows: list[dict[str, Any]] = []
+    for (skey, tk), grp in groups.items():
+        buys = sorted(
+            grp["buys"],
+            key=lambda r: (str(r.get("date") or ""), str(r.get("exec_time") or "")),
+        )
+        sells = sorted(
+            grp["sells"],
+            key=lambda r: (str(r.get("date") or ""), str(r.get("exec_time") or "")),
+        )
+
+        buy_qty = sum(int(b.get("qty") or 0) for b in buys)
+        buy_amt = sum(float(b.get("qty") or 0) * float(b.get("exec_price") or 0.0) for b in buys)
+        buy_avg_px = (buy_amt / buy_qty) if buy_qty > 0 else 0.0
+        buy_count = len(buys)
+        if buys:
+            b0 = buys[0]
+            buy_date = str(b0.get("date") or "")
+            buy_time = str(b0.get("exec_time") or "")
+        else:
+            buy_date, buy_time = earliest_buy_by_ticker.get(tk, ("", ""))
+
+        sell_qty = sum(int(s.get("qty") or 0) for s in sells)
+        sell_amt = sum(float(s.get("qty") or 0) * float(s.get("exec_price") or 0.0) for s in sells)
+        sell_avg_px = (sell_amt / sell_qty) if sell_qty > 0 else 0.0
+        sell_count = len(sells)
+        if sells:
+            s_last = sells[-1]
+            sell_date = str(s_last.get("date") or "")
+            sell_time = str(s_last.get("exec_time") or "")
+        else:
+            sell_date, sell_time = "", ""
+
+        # Remaining quantity & live valuation
+        acct_h = holdings_by_ticker.get(tk)
+        strat_pos = (strat_open_map.get(skey) or {}).get(tk) if skey in AUTHORIZED_STRATEGY_KEYS else None
+
+        remaining_qty = 0
+        current_price = 0.0
+        eval_amount_krw = 0
+        unrealized_pnl_krw = 0.0
+
+        if acct_h is not None:
+            current_price = float(acct_h.get("current_price") or 0.0)
+            owners = ticker_strat_keys.get(tk) or []
+            if skey in AUTHORIZED_STRATEGY_KEYS and strat_pos is not None:
+                remaining_qty = min(int(strat_pos.get("qty") or 0), int(acct_h.get("qty") or 0))
+                if buy_qty == 0:
+                    buy_qty = remaining_qty
+                    buy_avg_px = float(strat_pos.get("entry_price") or acct_h.get("avg_price") or 0.0)
+                    buy_amt = buy_qty * buy_avg_px
+                    if not buy_date and strat_pos.get("entry_date"):
+                        buy_date = str(strat_pos["entry_date"])
+                        buy_time = str(strat_pos.get("entry_time") or "")
+            elif skey == UNAUTHORIZED_STRATEGY_KEY and not owners:
+                remaining_qty = int(acct_h.get("qty") or 0)
+                if buy_qty == 0:
+                    buy_qty = remaining_qty
+                    buy_avg_px = float(acct_h.get("avg_price") or 0.0)
+                    buy_amt = float(acct_h.get("purchase_amount_krw") or (buy_qty * buy_avg_px))
+            elif skey in AUTHORIZED_STRATEGY_KEYS and buy_qty > sell_qty:
+                remaining_qty = min(buy_qty - sell_qty, int(acct_h.get("qty") or 0))
+
+            if remaining_qty > 0:
+                if remaining_qty == int(acct_h.get("qty") or 0):
+                    eval_amount_krw = int(acct_h.get("eval_amount_krw") or round(remaining_qty * current_price))
+                    unrealized_pnl_krw = float(acct_h.get("unrealized_pnl_krw") or 0.0)
+                else:
+                    eval_amount_krw = int(round(remaining_qty * current_price))
+                    cost_px = buy_avg_px if buy_avg_px > 0 else float(acct_h.get("avg_price") or 0.0)
+                    unrealized_pnl_krw = (current_price - cost_px) * remaining_qty
+
+        realized_pnl_krw = float(grp["realized_pnl_krw"])
+        if sell_qty > 0 and not grp["has_realized_pnl"] and buy_avg_px > 0 and sell_avg_px > 0:
+            realized_pnl_krw = (sell_avg_px - buy_avg_px) * sell_qty
+
+        total_pnl_krw = realized_pnl_krw + unrealized_pnl_krw
+        cost_basis = buy_amt if buy_amt > 0 else (
+            float(acct_h.get("purchase_amount_krw") or 0.0) if acct_h and remaining_qty > 0 else 0.0
+        )
+        return_pct = round((total_pnl_krw / cost_basis) * 100.0, 2) if cost_basis > 1e-9 else 0.0
+
+        rows.append(
+            {
+                "strategy_key": skey,
+                "strategy_label": grp["strategy_label"],
+                "badge_cls": grp["badge_cls"],
+                "is_unauthorized": grp["is_unauthorized"],
+                "ticker": tk,
+                "name": grp["name"],
+                "buy_date": buy_date,
+                "buy_time": buy_time,
+                "buy_count": buy_count,
+                "buy_avg_price": round(buy_avg_px, 2),
+                "buy_qty": buy_qty,
+                "buy_amount_krw": int(round(buy_amt)),
+                "sell_date": sell_date,
+                "sell_time": sell_time,
+                "sell_count": sell_count,
+                "sell_avg_price": round(sell_avg_px, 2),
+                "sell_qty": sell_qty,
+                "sell_amount_krw": int(round(sell_amt)),
+                "remaining_qty": remaining_qty,
+                "current_price": round(current_price, 2),
+                "eval_amount_krw": eval_amount_krw,
+                "realized_pnl_krw": int(round(realized_pnl_krw)),
+                "unrealized_pnl_krw": int(round(unrealized_pnl_krw)),
+                "total_pnl_krw": int(round(total_pnl_krw)),
+                "return_pct": return_pct,
+                "latest_activity_dt": grp["latest_activity_dt"],
+            }
+        )
+
+    # Sort: open holdings first (by latest activity desc), then closed trades (by latest activity desc)
+    rows.sort(
+        key=lambda r: (
+            0 if r["remaining_qty"] > 0 else 1,
+            r["latest_activity_dt"],
+            r["ticker"],
+        ),
+        reverse=False,
+    )
+    # Within open/closed buckets, sort newest activity first
+    open_rows = sorted(
+        [r for r in rows if r["remaining_qty"] > 0],
+        key=lambda r: (r["latest_activity_dt"], r["eval_amount_krw"], r["ticker"]),
+        reverse=True,
+    )
+    closed_rows = sorted(
+        [r for r in rows if r["remaining_qty"] <= 0],
+        key=lambda r: (r["latest_activity_dt"], r["sell_amount_krw"], r["ticker"]),
+        reverse=True,
+    )
+    ordered_rows = open_rows + closed_rows
+
+    return {
+        "rows": ordered_rows,
+        "total_rows": len(ordered_rows),
+        "open_rows_count": len(open_rows),
+        "closed_rows_count": len(closed_rows),
+        "unauthorized_holdings": unauthorized_holdings,
+        "unauthorized_holdings_count": len(unauthorized_holdings),
+        "unauthorized_unrealized_pnl_krw": int(round(unauthorized_unrealized_pnl_krw)),
+    }
+
+
+def _build_pre_window_open_lots(
+    rows: Sequence[dict[str, Any]],
+    *,
+    window_start: str,
+    key_fn: Callable[[dict[str, Any]], Any],
+) -> dict[Any, dict[str, Any]]:
+    """Reconstruct open BUY lots carried into `window_start` from prior executions."""
+    if not window_start:
+        return {}
+    pre_rows: list[dict[str, Any]] = []
+    for item in rows:
+        dt = str(item.get("date") or "").strip()[:10]
+        if not dt or dt >= window_start:
+            continue
+        if item.get("is_blocked") or item.get("is_cancelled"):
+            continue
+        side = str(item.get("side") or "").strip().upper()
+        qty = int(round(float(item.get("cntr_qty", item.get("qty", 0)) or 0)))
+        if side not in ("BUY", "SELL") or qty <= 0:
+            continue
+        tk = _normalize_ticker(item.get("ticker"))
+        if not tk:
+            continue
+        pre_rows.append(
+            {
+                "key": key_fn(item),
+                "date": dt,
+                "exec_time": str(item.get("exec_time") or "").strip(),
+                "ord_no": str(item.get("ord_no") or "").strip(),
+                "side": side,
+                "qty": qty,
+                "price": float(item.get("exec_price") or item.get("price") or 0.0),
+            }
+        )
+    pre_rows.sort(
+        key=lambda r: (
+            r["date"],
+            r["exec_time"],
+            0 if r["side"] == "BUY" else 1,
+            r["ord_no"],
+        )
+    )
+    lots: dict[Any, dict[str, Any]] = {}
+    for r in pre_rows:
+        k = r["key"]
+        cur = lots.get(k)
+        if r["side"] == "BUY":
+            if cur is None or cur["qty"] <= 0:
+                lots[k] = {
+                    "qty": r["qty"],
+                    "avg_price": r["price"],
+                    "date": r["date"],
+                    "exec_time": r["exec_time"],
+                    "count": 1,
+                }
+            else:
+                new_qty = cur["qty"] + r["qty"]
+                new_avg = (
+                    (cur["qty"] * cur["avg_price"] + r["qty"] * r["price"]) / new_qty
+                    if new_qty > 0
+                    else cur["avg_price"]
+                )
+                cur["qty"] = new_qty
+                cur["avg_price"] = new_avg
+                cur["count"] = int(cur.get("count", 1)) + 1
+        elif r["side"] == "SELL" and cur is not None:
+            rem = max(0, cur["qty"] - r["qty"])
+            if rem == 0:
+                lots.pop(k, None)
+            else:
+                cur["qty"] = rem
+    return {k: v for k, v in lots.items() if int(v.get("qty", 0)) > 0}
+
+
+def build_completed_10d_trades(
+    *,
+    account_holdings: Sequence[dict[str, Any]],
+    recent_trades: Sequence[dict[str, Any]],
+    all_executions_history: Sequence[dict[str, Any]] = (),
+    strategy_overview: dict[str, Any] | None = None,
+    window_start: str = "",
+    window_end: str = "",
+) -> dict[str, Any]:
+    """
+    최근 10거래일 내 매수·매도가 모두 끝나 현재 보유 수량이 0주(전량 청산)인 종목만
+    종목·전략·청산 사이클 단위로 1줄씩 요약한다.
+
+    규칙:
+      - 현재 계좌 보유 종목(`account_holdings` 중 `qty >= 1`)은 1번 표와 중복을 막기 위해
+        2번 표에서 완전히 제외한다.
+      - 매수만 있고 매도가 없는 종목(미청산)은 제외한다.
+      - 분할매수·분할매도는 청산 사이클 단위로 가중평균가 및 총수량으로 합산해 1줄로 표시한다.
+      - 비인가 수동매매 손익은 3개 인가 전략 실현손익 합계에서 제외(분리)한다.
+    """
+    active_holding_tickers: set[str] = {
+        _normalize_ticker(h.get("ticker"))
+        for h in account_holdings
+        if h.get("ticker") and int(round(float(h.get("qty") or 0))) > 0
+    }
+    spec_by_key: dict[str, dict[str, Any]] = {
+        str(s["key"]): s for s in STRATEGY_REGISTRY
+    }
+    strat_ov = strategy_overview or {}
+    raw_strat_trades: list[dict[str, Any]] = list(
+        strat_ov.get("all_strategy_trades") or ()
+    )
+
+    pre_lots_by_strat = _build_pre_window_open_lots(
+        raw_strat_trades,
+        window_start=window_start,
+        key_fn=lambda r: (
+            str(r.get("strategy_key") or UNAUTHORIZED_STRATEGY_KEY),
+            _normalize_ticker(r.get("ticker")),
+        ),
+    )
+    pre_lots_by_ticker = _build_pre_window_open_lots(
+        all_executions_history,
+        window_start=window_start,
+        key_fn=lambda r: _normalize_ticker(r.get("ticker")),
+    )
+
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for tr in recent_trades:
+        tk = _normalize_ticker(tr.get("ticker"))
+        if not tk or tk in active_holding_tickers:
+            continue
+        side = str(tr.get("side") or "").strip().upper()
+        qty = int(round(float(tr.get("qty") or 0)))
+        if side not in ("BUY", "SELL") or qty <= 0:
+            continue
+        skey = str(tr.get("strategy_key") or UNAUTHORIZED_STRATEGY_KEY)
+        grouped.setdefault((skey, tk), []).append(tr)
+
+    completed_rows: list[dict[str, Any]] = []
+
+    def _emit_cycle(
+        skey: str,
+        tk: str,
+        name: str,
+        buys: list[dict[str, Any]],
+        sells: list[dict[str, Any]],
+    ) -> None:
+        if not sells:
+            return
+        sells_sorted = sorted(
+            sells,
+            key=lambda r: (str(r.get("date") or ""), str(r.get("exec_time") or ""), str(r.get("ord_no") or "")),
+        )
+        last_sell = sells_sorted[-1]
+        sell_date = str(last_sell.get("date") or "").strip()
+        sell_time = str(last_sell.get("exec_time") or "").strip()
+        if window_start and sell_date and sell_date < window_start:
+            return
+        if window_end and sell_date and sell_date > window_end:
+            return
+
+        sell_count = len(sells_sorted)
+        sell_qty = sum(int(round(float(s.get("qty") or 0))) for s in sells_sorted)
+        sell_amt = sum(
+            int(round(float(s.get("qty") or 0))) * float(s.get("exec_price") or s.get("price") or 0.0)
+            for s in sells_sorted
+        )
+        sell_avg_px = (sell_amt / sell_qty) if sell_qty > 0 else 0.0
+
+        buys_sorted = sorted(
+            buys,
+            key=lambda r: (str(r.get("date") or ""), str(r.get("exec_time") or ""), str(r.get("ord_no") or "")),
+        )
+        buy_count = sum(int(b.get("count", 1)) for b in buys_sorted)
+        buy_qty = sum(int(round(float(b.get("qty") or 0))) for b in buys_sorted)
+        buy_amt = sum(
+            int(round(float(b.get("qty") or 0))) * float(b.get("exec_price") or b.get("price") or 0.0)
+            for b in buys_sorted
+        )
+        buy_avg_px = (buy_amt / buy_qty) if buy_qty > 0 else 0.0
+        buy_date = str(buys_sorted[0].get("date") or "").strip() if buys_sorted else ""
+        buy_time = str(buys_sorted[0].get("exec_time") or "").strip() if buys_sorted else ""
+
+        # Fallback to explicit entry_date/entry_price carried by strategy ledger (e.g. paper_ledger_weekly.csv)
+        if buy_qty <= 0:
+            for s in sells_sorted:
+                e_px = float(s.get("entry_price") or 0.0)
+                e_dt = str(s.get("entry_date") or "").strip()
+                if e_px > 0 or e_dt:
+                    buy_date = e_dt
+                    buy_time = ""
+                    if e_px > 0:
+                        buy_avg_px = e_px
+                        buy_qty = sell_qty
+                        buy_amt = buy_avg_px * buy_qty
+                        buy_count = 1
+                    break
+
+        explicit_pnls = [
+            float(s["realized_pnl_krw"])
+            for s in sells_sorted
+            if s.get("realized_pnl_krw") is not None
+        ]
+        realized_pnl_krw: float | None = None
+        realized_pnl_pct: float | None = None
+        pnl_estimated = False
+
+        if explicit_pnls and len(explicit_pnls) == len(sells_sorted):
+            realized_pnl_krw = sum(explicit_pnls)
+            pnl_estimated = any(bool(s.get("pnl_estimated")) for s in sells_sorted)
+        elif buy_avg_px > 0 and sell_avg_px > 0 and sell_qty > 0:
+            realized_pnl_krw = (sell_avg_px - buy_avg_px) * sell_qty
+            pnl_estimated = True
+        elif explicit_pnls:
+            realized_pnl_krw = sum(explicit_pnls)
+            pnl_estimated = any(bool(s.get("pnl_estimated")) for s in sells_sorted)
+
+        if realized_pnl_krw is not None:
+            if (
+                len(sells_sorted) == 1
+                and sells_sorted[0].get("realized_pnl_pct") is not None
+                and not bool(sells_sorted[0].get("pnl_estimated"))
+            ):
+                realized_pnl_pct = round(float(sells_sorted[0]["realized_pnl_pct"]), 2)
+            else:
+                cost_basis = (
+                    (buy_avg_px * sell_qty)
+                    if (buy_avg_px > 0 and sell_qty > 0)
+                    else (sell_amt - realized_pnl_krw)
+                )
+                realized_pnl_pct = (
+                    round((realized_pnl_krw / cost_basis) * 100.0, 2)
+                    if cost_basis > 1e-9
+                    else 0.0
+                )
+
+        if skey in spec_by_key:
+            slbl = str(spec_by_key[skey]["label"])
+            bcls = str(spec_by_key[skey]["badge_cls"])
+            is_unauth = False
+        else:
+            slbl = UNAUTHORIZED_STRATEGY_LABEL
+            bcls = UNAUTHORIZED_STRATEGY_BADGE_CLS
+            is_unauth = True
+
+        completed_rows.append(
+            {
+                "strategy_key": skey,
+                "strategy_label": slbl,
+                "badge_cls": bcls,
+                "is_unauthorized": is_unauth,
+                "ticker": tk,
+                "name": name or tk,
+                "buy_date": buy_date,
+                "buy_time": buy_time,
+                "buy_count": buy_count,
+                "buy_avg_price": round(buy_avg_px, 2),
+                "buy_qty": buy_qty,
+                "buy_amount_krw": int(round(buy_amt)),
+                "sell_date": sell_date,
+                "sell_time": sell_time,
+                "sell_count": sell_count,
+                "sell_avg_price": round(sell_avg_px, 2),
+                "sell_qty": sell_qty,
+                "sell_amount_krw": int(round(sell_amt)),
+                "realized_pnl_krw": int(round(realized_pnl_krw)) if realized_pnl_krw is not None else None,
+                "realized_pnl_pct": realized_pnl_pct,
+                "pnl_estimated": pnl_estimated,
+                "status": "매매완료",
+            }
+        )
+
+    for (skey, tk), grp_trades in grouped.items():
+        ordered = sorted(
+            grp_trades,
+            key=lambda r: (
+                str(r.get("date") or ""),
+                str(r.get("exec_time") or ""),
+                0 if str(r.get("side") or "").upper() == "BUY" else 1,
+                str(r.get("ord_no") or ""),
+            ),
+        )
+        stock_name = tk
+        for r in ordered:
+            nm = str(r.get("name") or "").strip()
+            if nm and nm != tk:
+                stock_name = nm
+                break
+
+        cur_buys: list[dict[str, Any]] = []
+        cur_sells: list[dict[str, Any]] = []
+        running_qty = 0
+
+        # Seed open lot carried in from before window_start if first trade in window is a SELL
+        if ordered and str(ordered[0].get("side") or "").upper() == "SELL":
+            pre_lot = pre_lots_by_strat.get((skey, tk)) or pre_lots_by_ticker.get(tk)
+            if pre_lot and int(pre_lot.get("qty", 0)) > 0:
+                cur_buys.append(
+                    {
+                        "date": pre_lot["date"],
+                        "exec_time": pre_lot["exec_time"],
+                        "qty": int(pre_lot["qty"]),
+                        "exec_price": float(pre_lot["avg_price"]),
+                        "count": int(pre_lot.get("count", 1)),
+                    }
+                )
+                running_qty = int(pre_lot["qty"])
+
+        for tr in ordered:
+            side = str(tr.get("side") or "").upper()
+            q = int(round(float(tr.get("qty") or 0)))
+            if side == "BUY":
+                if cur_sells and running_qty == 0:
+                    _emit_cycle(skey, tk, stock_name, cur_buys, cur_sells)
+                    cur_buys = []
+                    cur_sells = []
+                cur_buys.append(tr)
+                running_qty += q
+            elif side == "SELL":
+                cur_sells.append(tr)
+                if running_qty > 0:
+                    running_qty = max(0, running_qty - q)
+                    if running_qty == 0:
+                        _emit_cycle(skey, tk, stock_name, cur_buys, cur_sells)
+                        cur_buys = []
+                        cur_sells = []
+
+        if cur_sells:
+            _emit_cycle(skey, tk, stock_name, cur_buys, cur_sells)
+
+    completed_rows.sort(
+        key=lambda r: (str(r["sell_date"]), str(r["sell_time"]), str(r["ticker"])),
+        reverse=True,
+    )
+
+    strategy_counts: dict[str, int] = {"ALL": len(completed_rows)}
+    for skey, _, _ in STRATEGY_FILTER_SPECS:
+        strategy_counts[skey] = 0
+
+    auth_real_sum = 0
+    auth_real_cnt = 0
+    unauth_cnt = 0
+    unauth_real_sum = 0
+    unauth_real_cnt = 0
+    tot_buy_amt = 0
+    tot_sell_amt = 0
+
+    for r in completed_rows:
+        sk = str(r["strategy_key"])
+        strategy_counts[sk] = strategy_counts.get(sk, 0) + 1
+        tot_buy_amt += int(r["buy_amount_krw"])
+        tot_sell_amt += int(r["sell_amount_krw"])
+        is_unauth = bool(r["is_unauthorized"])
+        if is_unauth:
+            unauth_cnt += 1
+        if r["realized_pnl_krw"] is not None:
+            if is_unauth:
+                unauth_real_sum += int(r["realized_pnl_krw"])
+                unauth_real_cnt += 1
+            else:
+                auth_real_sum += int(r["realized_pnl_krw"])
+                auth_real_cnt += 1
+
+    return {
+        "rows": completed_rows,
+        "total_count": len(completed_rows),
+        "strategy_counts": strategy_counts,
+        "total_buy_amount_krw": tot_buy_amt,
+        "total_sell_amount_krw": tot_sell_amt,
+        "realized_pnl_krw": auth_real_sum,
+        "has_realized_pnl": auth_real_cnt > 0,
+        "unauthorized_count": unauth_cnt,
+        "unauthorized_realized_pnl_krw": unauth_real_sum,
+        "has_unauthorized_realized_pnl": unauth_real_cnt > 0,
+    }
+
+
+def build_completed_cumulative_ledger(
+    *,
+    account_holdings: Sequence[dict[str, Any]],
+    all_executions_history: Sequence[dict[str, Any]] = (),
+    today_executions: Sequence[dict[str, Any]] = (),
+    strategy_overview: dict[str, Any] | None = None,
+    max_rows: int = 50,
+) -> list[dict[str, Any]]:
+    """
+    5번 누적 체결 원장용 전량 청산 완결 거래 집계.
+    - 현재 1번 표에 남아 있는 보유 중 종목(`qty >= 1`)은 완전히 제외한다.
+    - 전체 누적 체결(`all_executions_history` + `today_executions` + 전략 원장)을 2단계 매칭으로 병합해
+      종목·전략·청산 사이클당 1줄로 요약하고 목표 익절가(`target_price`)·손절 기준가(`stop_price`)를 보강한다.
+    """
+    strat_ov = strategy_overview or {}
+    price_targets_by_key: dict[tuple[str, str], dict[str, float]] = dict(
+        strat_ov.get("price_targets_by_key") or {}
+    )
+    raw_strat_trades: list[dict[str, Any]] = [
+        st
+        for st in (strat_ov.get("all_strategy_trades") or ())
+        if not st.get("is_blocked")
+        and str(st.get("status") or "").strip().upper() not in _NON_EXEC_STATUSES
+        and str(st.get("side") or "").strip().upper() in ("BUY", "SELL")
+        and int(round(float(st.get("qty") or 0))) > 0
+        and _normalize_ticker(st.get("ticker"))
+    ]
+
+    strat_by_ord: dict[str, int] = {}
+    strat_by_dt_tk_side_qty: dict[str, list[int]] = {}
+    for idx, st in enumerate(raw_strat_trades):
+        dt = str(st.get("date") or "").strip()[:10]
+        tk = _normalize_ticker(st.get("ticker"))
+        side = str(st.get("side") or "").strip().upper()
+        qty = int(round(float(st.get("qty") or 0)))
+        okey = _norm_order_no_key(st.get("ord_no"))
+        if okey:
+            strat_by_ord[f"{dt}::{okey}"] = idx
+        strat_by_dt_tk_side_qty.setdefault(f"{dt}::{tk}::{side}::{qty}", []).append(idx)
+
+    merged_by_key: dict[str, dict[str, Any]] = {}
+
+    def _ingest_execs(rows: Sequence[dict[str, Any]]) -> None:
+        for item in rows:
+            dt = str(item.get("date") or "").strip()[:10]
+            if not dt or item.get("is_cancelled"):
+                continue
+            status_raw = str(item.get("status") or "체결").strip()
+            if status_raw.upper() in _NON_EXEC_STATUSES:
+                continue
+            qty = int(round(float(item.get("cntr_qty", item.get("qty", 0)) or 0)))
+            is_filled = bool(item.get("is_filled", qty > 0))
+            if not is_filled or qty <= 0:
+                continue
+            side = str(item.get("side") or "").strip().upper()
+            if side not in ("BUY", "SELL"):
+                continue
+            tk = _normalize_ticker(item.get("ticker"))
+            if not tk:
+                continue
+            px = round(float(item.get("exec_price") or item.get("price") or 0.0), 2)
+            rec = {
+                "date": dt,
+                "exec_time": str(item.get("exec_time") or "").strip(),
+                "ord_no": str(item.get("ord_no") or "").strip(),
+                "ticker": tk,
+                "name": str(item.get("name") or tk).strip(),
+                "side": side,
+                "qty": qty,
+                "exec_price": px,
+                "exec_amount_krw": int(round(float(item.get("exec_amount_krw") or (qty * px)))),
+                "strategy_key": UNAUTHORIZED_STRATEGY_KEY,
+                "strategy_label": UNAUTHORIZED_STRATEGY_LABEL,
+                "badge_cls": UNAUTHORIZED_STRATEGY_BADGE_CLS,
+                "is_unauthorized": True,
+                "realized_pnl_krw": (
+                    float(item["realized_pnl_krw"])
+                    if item.get("realized_pnl_krw") is not None
+                    else None
+                ),
+                "realized_pnl_pct": (
+                    float(item["realized_pnl_pct"])
+                    if item.get("realized_pnl_pct") is not None
+                    else None
+                ),
+                "entry_date": str(item.get("entry_date") or "").strip(),
+                "entry_price": float(item.get("entry_price") or 0.0),
+                "target_price": _extract_positive_price(item, _TARGET_PRICE_KEYS),
+                "stop_price": _extract_positive_price(item, _STOP_PRICE_KEYS),
+            }
+            merged_by_key[_execution_dedup_key(rec)] = rec
+
+    _ingest_execs(all_executions_history)
+    _ingest_execs(today_executions)
+
+    matched_strat_indices: set[int] = set()
+    for rec in merged_by_key.values():
+        dt = rec["date"]
+        okey = _norm_order_no_key(rec["ord_no"])
+        hit_idx: int | None = None
+        if okey and f"{dt}::{okey}" in strat_by_ord:
+            hit_idx = strat_by_ord[f"{dt}::{okey}"]
+        else:
+            ck = f"{dt}::{rec['ticker']}::{rec['side']}::{rec['qty']}"
+            cands = [i for i in (strat_by_dt_tk_side_qty.get(ck) or []) if i not in matched_strat_indices]
+            rec_sec = _parse_time_to_seconds(rec.get("exec_time"))
+            if cands and rec_sec is not None:
+                best_diff = SECONDARY_MATCH_WINDOW_SEC + 1
+                for ic in cands:
+                    st_sec = _parse_time_to_seconds(raw_strat_trades[ic].get("exec_time"))
+                    if st_sec is not None:
+                        diff = abs(rec_sec - st_sec)
+                        if diff <= SECONDARY_MATCH_WINDOW_SEC and diff < best_diff:
+                            best_diff = diff
+                            hit_idx = ic
+        if hit_idx is not None:
+            matched_strat_indices.add(hit_idx)
+            st = raw_strat_trades[hit_idx]
+            skey = str(st.get("strategy_key") or UNAUTHORIZED_STRATEGY_KEY)
+            rec["strategy_key"] = skey
+            rec["strategy_label"] = str(st.get("strategy_label") or UNAUTHORIZED_STRATEGY_LABEL)
+            rec["badge_cls"] = str(st.get("badge_cls") or UNAUTHORIZED_STRATEGY_BADGE_CLS)
+            rec["is_unauthorized"] = skey not in AUTHORIZED_STRATEGY_KEYS
+            if rec["realized_pnl_krw"] is None and st.get("realized_pnl_krw") is not None:
+                rec["realized_pnl_krw"] = float(st["realized_pnl_krw"])
+            if rec["realized_pnl_pct"] is None and st.get("realized_pnl_pct") is not None:
+                rec["realized_pnl_pct"] = float(st["realized_pnl_pct"])
+            if rec["target_price"] is None and st.get("target_price") is not None:
+                rec["target_price"] = float(st["target_price"])
+            if rec["stop_price"] is None and st.get("stop_price") is not None:
+                rec["stop_price"] = float(st["stop_price"])
+            if not rec["entry_date"] and st.get("entry_date"):
+                rec["entry_date"] = str(st["entry_date"])
+            if not rec["entry_price"] and st.get("entry_price"):
+                rec["entry_price"] = float(st["entry_price"])
+
+    for idx, st in enumerate(raw_strat_trades):
+        if idx in matched_strat_indices:
+            continue
+        dt = str(st.get("date") or "").strip()[:10]
+        tk = _normalize_ticker(st.get("ticker"))
+        side = str(st.get("side") or "").strip().upper()
+        qty = int(round(float(st.get("qty") or 0)))
+        px = round(float(st.get("price") or 0.0), 2)
+        ord_no = str(st.get("ord_no") or "").strip()
+        okey = _norm_order_no_key(ord_no)
+        skey = str(st.get("strategy_key") or UNAUTHORIZED_STRATEGY_KEY)
+        if not okey:
+            dup_ex = None
+            for ex in merged_by_key.values():
+                if (
+                    ex["date"] == dt
+                    and ex["ticker"] == tk
+                    and ex["side"] == side
+                    and ex["qty"] == qty
+                    and ex["strategy_key"] == skey
+                ):
+                    dup_ex = ex
+                    break
+            if dup_ex is not None:
+                if dup_ex["realized_pnl_krw"] is None and st.get("realized_pnl_krw") is not None:
+                    dup_ex["realized_pnl_krw"] = float(st["realized_pnl_krw"])
+                if dup_ex["target_price"] is None and st.get("target_price") is not None:
+                    dup_ex["target_price"] = float(st["target_price"])
+                if dup_ex["stop_price"] is None and st.get("stop_price") is not None:
+                    dup_ex["stop_price"] = float(st["stop_price"])
+                if not dup_ex["entry_date"] and st.get("entry_date"):
+                    dup_ex["entry_date"] = str(st["entry_date"])
+                if not dup_ex["entry_price"] and st.get("entry_price"):
+                    dup_ex["entry_price"] = float(st["entry_price"])
+                continue
+        rec = {
+            "date": dt,
+            "exec_time": str(st.get("exec_time") or "").strip(),
+            "ord_no": ord_no,
+            "ticker": tk,
+            "name": str(st.get("name") or tk).strip(),
+            "side": side,
+            "qty": qty,
+            "exec_price": px,
+            "exec_amount_krw": int(round(float(st.get("amount_krw") or (qty * px)))),
+            "strategy_key": skey,
+            "strategy_label": str(st.get("strategy_label") or UNAUTHORIZED_STRATEGY_LABEL),
+            "badge_cls": str(st.get("badge_cls") or UNAUTHORIZED_STRATEGY_BADGE_CLS),
+            "is_unauthorized": skey not in AUTHORIZED_STRATEGY_KEYS,
+            "realized_pnl_krw": (
+                float(st["realized_pnl_krw"]) if st.get("realized_pnl_krw") is not None else None
+            ),
+            "realized_pnl_pct": (
+                float(st["realized_pnl_pct"]) if st.get("realized_pnl_pct") is not None else None
+            ),
+            "entry_date": str(st.get("entry_date") or "").strip(),
+            "entry_price": float(st.get("entry_price") or 0.0),
+            "target_price": st.get("target_price"),
+            "stop_price": st.get("stop_price"),
+        }
+        merged_by_key[_execution_dedup_key(rec)] = rec
+
+    all_merged = list(merged_by_key.values())
+    # Collect per-(strategy, ticker) target/stop prices from merged executions + strategy positions metadata
+    cycle_price_targets: dict[tuple[str, str], dict[str, float]] = {
+        k: dict(v) for k, v in price_targets_by_key.items()
+    }
+    for rec in sorted(all_merged, key=lambda r: (r["date"], r["exec_time"])):
+        pt_k = (str(rec["strategy_key"]), str(rec["ticker"]))
+        if rec.get("target_price") is not None or rec.get("stop_price") is not None:
+            dst = cycle_price_targets.setdefault(pt_k, {})
+            if rec.get("target_price") is not None:
+                dst["target_price"] = float(rec["target_price"])
+            if rec.get("stop_price") is not None:
+                dst["stop_price"] = float(rec["stop_price"])
+
+    comp = build_completed_10d_trades(
+        account_holdings=account_holdings,
+        recent_trades=all_merged,
+        all_executions_history=(),
+        strategy_overview=strat_ov,
+        window_start="",
+        window_end="",
+    )
+    rows_out: list[dict[str, Any]] = []
+    for row in comp["rows"][:max(1, int(max_rows))]:
+        enriched = dict(row)
+        pt = cycle_price_targets.get((str(row["strategy_key"]), str(row["ticker"]))) or {}
+        enriched["target_price"] = pt.get("target_price")
+        enriched["stop_price"] = pt.get("stop_price")
+        rows_out.append(enriched)
+    return rows_out
 
 
 # =============================================================================
@@ -2371,11 +3727,14 @@ def render_dashboard_html(
     initial_capital_krw: int = DEFAULT_INITIAL_CAPITAL_KRW,
     strategy_overview: dict[str, Any] | None = None,
     recent_10d_summary: dict[str, Any] | None = None,
+    unified_summary: dict[str, Any] | None = None,
+    completed_10d_summary: dict[str, Any] | None = None,
 ) -> str:
     esc = html_lib.escape
     strat_ov = strategy_overview or {}
     strat_list: list[dict[str, Any]] = list(strat_ov.get("strategies") or [])
     ticker_strat_map: dict[str, list[tuple[str, str]]] = dict(strat_ov.get("ticker_to_strategies") or {})
+    ticker_buy_criteria_map: dict[str, list[str]] = dict(strat_ov.get("ticker_to_buy_criteria") or {})
 
     if recent_10d_summary is None:
         recent_10d = build_recent_10d_trades(
@@ -2395,23 +3754,83 @@ def render_dashboard_html(
     recent_total_cnt = int(recent_10d.get("total_count", len(recent_trades)))
     recent_buy_cnt = int(recent_10d.get("buy_count", 0))
     recent_sell_cnt = int(recent_10d.get("sell_count", 0))
-    recent_buy_amt = int(recent_10d.get("buy_amount_krw", 0))
-    recent_sell_amt = int(recent_10d.get("sell_amount_krw", 0))
-    recent_real_pnl = int(recent_10d.get("realized_pnl_krw", 0))
-    recent_has_real_pnl = bool(recent_10d.get("has_realized_pnl", False))
-    strat_counts: dict[str, int] = dict(recent_10d.get("strategy_counts") or {})
+    unauth_trade_cnt = int(recent_10d.get("unauthorized_trade_count", 0))
+    unauth_real_pnl = int(recent_10d.get("unauthorized_realized_pnl_krw", 0))
+    unauth_has_real_pnl = bool(recent_10d.get("has_unauthorized_realized_pnl", False))
     api_queried_days = int(recent_10d.get("api_queried_days", 0))
     api_succeeded_days = int(recent_10d.get("api_succeeded_days", 0))
     api_failed_dates: list[str] = list(recent_10d.get("api_failed_dates") or [])
 
+    # 1번 표 대상: 현재 남은 수량이 1주 이상인 종목만 유지
+    holdings: list[dict[str, Any]] = [
+        h for h in (account_summary.get("holdings") or []) if int(round(float(h.get("qty") or 0))) > 0
+    ]
+
+    if unified_summary is None:
+        unified_data = build_unified_trade_summary(
+            account_holdings=holdings,
+            recent_trades=recent_trades,
+            all_executions_history=all_executions_history,
+            strategy_overview=strat_ov,
+        )
+    else:
+        unified_data = unified_summary
+
+    if completed_10d_summary is None:
+        completed_10d = build_completed_10d_trades(
+            account_holdings=holdings,
+            recent_trades=recent_trades,
+            all_executions_history=all_executions_history,
+            strategy_overview=strat_ov,
+            window_start=recent_window_start,
+            window_end=recent_window_end,
+        )
+    else:
+        completed_10d = completed_10d_summary
+
+    completed_rows: list[dict[str, Any]] = list(completed_10d.get("rows") or [])
+    completed_total_cnt = int(completed_10d.get("total_count", len(completed_rows)))
+    completed_strat_counts: dict[str, int] = dict(completed_10d.get("strategy_counts") or {})
+    completed_buy_amt_sum = int(completed_10d.get("total_buy_amount_krw", 0))
+    completed_sell_amt_sum = int(completed_10d.get("total_sell_amount_krw", 0))
+    completed_real_pnl = int(completed_10d.get("realized_pnl_krw", 0))
+    completed_has_real_pnl = bool(completed_10d.get("has_realized_pnl", False))
+
+    unauth_holding_cnt = int(unified_data.get("unauthorized_holdings_count", 0))
+    unauth_unreal_pnl = int(unified_data.get("unauthorized_unrealized_pnl_krw", 0))
+    unauth_total_pnl = unauth_real_pnl + unauth_unreal_pnl
+    has_unauthorized = (unauth_trade_cnt > 0) or (unauth_holding_cnt > 0)
+
+    def _render_strat_badge(label: str, cls: str, is_unauthorized: bool = False) -> str:
+        if is_unauthorized or cls == UNAUTHORIZED_STRATEGY_BADGE_CLS:
+            return f"<span class='pill-strat {UNAUTHORIZED_STRATEGY_BADGE_CLS}'>{esc(UNAUTHORIZED_STRATEGY_LABEL)}</span>"
+        return f"<span class='pill-strat {esc(cls)}'>{esc(label)}</span>"
+
     def _render_strat_pills_for_ticker(tk: str) -> str:
         items = ticker_strat_map.get(_normalize_ticker(tk)) or []
         if not items:
-            return "<span class='pill-strat-other'>계좌직접</span>"
+            return f"<span class='pill-strat {UNAUTHORIZED_STRATEGY_BADGE_CLS}'>{esc(UNAUTHORIZED_STRATEGY_LABEL)}</span>"
         return " ".join(
             f"<span class='pill-strat {esc(cls)}'>{esc(lbl)}</span>"
             for lbl, cls in items
         )
+
+    def _render_buy_criteria_for_ticker(tk: str) -> tuple[str, str]:
+        norm_tk = _normalize_ticker(tk)
+        crits = list(ticker_buy_criteria_map.get(norm_tk) or [])
+        if not crits:
+            strat_items = ticker_strat_map.get(norm_tk) or []
+            for lbl, _ in strat_items:
+                d_cond = DEFAULT_CONDITION_BY_STRATEGY_LABEL.get(lbl)
+                if d_cond and d_cond not in crits:
+                    crits.append(d_cond)
+        if not crits:
+            return "<span class='muted'>미확인 (비인가 수동매매)</span>", "미확인 (비인가 수동매매)"
+        plain = " / ".join(crits)
+        badges = " ".join(
+            f"<span class='pill-cond'>{esc(c)}</span>" for c in crits
+        )
+        return badges, plain
 
     total_equity = int(account_summary["total_equity_krw"])
     cash_krw = int(account_summary["cash_krw"])
@@ -2421,7 +3840,6 @@ def render_dashboard_html(
     total_eval = int(account_summary["total_eval_krw"])
     total_pnl = int(account_summary["total_unrealized_pnl_krw"])
     total_pnl_pct = float(account_summary.get("total_unrealized_pnl_pct", 0.0))
-    holdings: list[dict[str, Any]] = list(account_summary.get("holdings") or [])
     holdings_count = len(holdings)
     account_masked = str(account_summary.get("account_no_masked") or "모의계좌")
 
@@ -2438,14 +3856,34 @@ def render_dashboard_html(
     daily_chg_krw = int(latest_hist.get("daily_change_krw", 0)) if latest_hist else 0
     daily_chg_pct = float(latest_hist.get("daily_change_pct", 0.0)) if latest_hist else 0.0
 
-    # 1) 현재 보유 종목 전체 (최상단 핵심 섹션: PC 테이블 + 모바일 세로 카드)
+    # 0) 비인가 수동매매 감지 상단 경고 배너
+    if has_unauthorized:
+        unauth_banner_html = (
+            '<div class="alert-banner-danger" id="unauthorized-warning-banner" role="alert">'
+            "<div class='alert-banner-title'>[경고] 비인가 수동매매 감지</div>"
+            "<div class='alert-banner-body'>"
+            f"3개 전략 원장(1차 주문번호 · 2차 일자/종목/구분/수량/±60초 매칭)에 없는 "
+            f"<strong>체결 {unauth_trade_cnt}건 / 보유 {unauth_holding_cnt}종목</strong>이 감지되었습니다. "
+            f"비인가 수동매매 손익(실현 {_fmt_signed_krw(unauth_real_pnl)} · 평가 {_fmt_signed_krw(unauth_unreal_pnl)} · "
+            f"합계 <strong>{_fmt_signed_krw(unauth_total_pnl)}</strong>)은 "
+            "<strong>3개 전략 합산 손익 및 전략별 수익률 집계에서 제외(분리)</strong>됩니다."
+            "</div>"
+            "</div>"
+        )
+    else:
+        unauth_banner_html = ""
+
+    # 1) 현재 보유 종목 전체 (최상단 핵심 섹션: 잔여 수량 1주 이상 종목 · PC 테이블 + 모바일 세로 카드)
     if holdings:
         holding_rows_html: list[str] = []
         holding_cards_html: list[str] = []
         for idx, h in enumerate(holdings, start=1):
             p_cls = _pnl_cls(float(h["unrealized_pnl_pct"]))
             k_cls = _pnl_cls(float(h["unrealized_pnl_krw"]))
+            tk_norm = _normalize_ticker(h["ticker"])
+            is_unauth_h = not bool(ticker_strat_map.get(tk_norm))
             strat_pills_html = _render_strat_pills_for_ticker(str(h["ticker"]))
+            buy_criteria_html, buy_criteria_plain = _render_buy_criteria_for_ticker(str(h["ticker"]))
             name_esc = esc(str(h["name"]))
             ticker_esc = esc(str(h["ticker"]))
             qty_i = int(h["qty"])
@@ -2457,10 +3895,13 @@ def render_dashboard_html(
             pnl_pct_str = _fmt_signed_pct(float(h["unrealized_pnl_pct"]))
             weight_str = f"{float(h['weight_pct']):.2f}%"
 
+            h_row_cls = " class='row-unauthorized'" if is_unauth_h else ""
+            h_card_extra = " m-card-danger" if is_unauth_h else ""
             holding_rows_html.append(
-                "<tr>"
+                f"<tr{h_row_cls}>"
                 f"<td class='ctr muted'>{idx}</td>"
                 f"<td class='ctr'>{strat_pills_html}</td>"
+                f"<td class='ctr'>{buy_criteria_html}</td>"
                 f"<td class='bold'>{name_esc}<div class='sub'>{ticker_esc}</div></td>"
                 f"<td class='num'>{qty_i:,}주<div class='sub'>가능 {tradable_i:,}주</div></td>"
                 f"<td class='num'>{avg_px_str}</td>"
@@ -2472,7 +3913,7 @@ def render_dashboard_html(
                 "</tr>"
             )
             holding_cards_html.append(
-                "<article class='m-card holding-card'>"
+                f"<article class='m-card holding-card{h_card_extra}'>"
                 "<div class='m-card-head'>"
                 "<div class='m-card-title-wrap'>"
                 f"<div class='m-badges'>{strat_pills_html}</div>"
@@ -2484,6 +3925,7 @@ def render_dashboard_html(
                 "</div>"
                 "</div>"
                 "<div class='m-grid'>"
+                f"<div class='m-kv'><span class='m-k'>매수 기준 (조건식)</span><span class='m-v bold'>{esc(buy_criteria_plain)}</span></div>"
                 f"<div class='m-kv'><span class='m-k'>보유수량</span><span class='m-v'>{qty_i:,}주 (가능 {tradable_i:,})</span></div>"
                 f"<div class='m-kv'><span class='m-k'>평가금액</span><span class='m-v bold'>{eval_amt_i:,}원</span></div>"
                 f"<div class='m-kv'><span class='m-k'>매입가</span><span class='m-v'>{avg_px_str}</span></div>"
@@ -2513,14 +3955,14 @@ def render_dashboard_html(
             "</article>"
         )
         holdings_section_body = (
-            "<div class='table-wrap desktop-only'><table>"
+            "<div class='table-wrap desktop-only'><table id='holdings-table'>"
             "<thead><tr>"
-            "<th>#</th><th>전략</th><th>종목명 (코드)</th><th>보유수량</th><th>매입가</th>"
+            "<th>#</th><th>전략</th><th>매수 기준 (조건식)</th><th>종목명 (코드)</th><th>보유수량</th><th>매입가</th>"
             "<th>현재가</th><th>평가금액</th><th>평가손익</th><th>수익률(%)</th><th>계좌 비중</th>"
             "</tr></thead>"
             f"<tbody>{''.join(holding_rows_html)}</tbody>"
             "<tfoot><tr class='sum-row'>"
-            "<td colspan='3' class='bold'>보유 종목 합계</td>"
+            "<td colspan='4' class='bold'>보유 종목 합계</td>"
             f"<td class='num bold'>{holdings_count}종목</td>"
             f"<td class='num muted'>매입 {total_purchase:,}원</td>"
             "<td></td>"
@@ -2537,7 +3979,7 @@ def render_dashboard_html(
             "<div class='empty-box'>현재 보유 중인 종목이 없습니다. (전액 현금 보유 상태)</div>"
         )
 
-    # 2) 최근 10일간 매매 종목 전체 (전략별/구분별 필터 + PC 테이블 + 모바일 세로 카드)
+    # 2) 최근 10일간 매매완료 종목 (전량 청산·보유 0주 종목만 종목·전략·청산 사이클당 1줄, 1번 표와 동일 프레임)
     today_status_text = (
         f"오늘({esc(as_of_date)}) 체결·주문 {len(today_executions)}건"
         if today_executions
@@ -2553,34 +3995,37 @@ def render_dashboard_html(
         else:
             api_cov_note = f" · 키움 API {api_succeeded_days}거래일 + 원장 통합"
 
-    # 전략별/구분별 필터 버튼 생성
     strat_filter_btns: list[str] = [
         f"<button type='button' class='filter-btn active' data-filter-strategy='ALL'>"
-        f"전체 <span class='f-cnt'>{recent_total_cnt}</span></button>"
+        f"전체 <span class='f-cnt'>{completed_total_cnt}</span></button>"
     ]
     for skey, slbl, _ in STRATEGY_FILTER_SPECS:
-        scnt = int(strat_counts.get(skey, 0))
+        scnt = int(completed_strat_counts.get(skey, 0))
         strat_filter_btns.append(
             f"<button type='button' class='filter-btn' data-filter-strategy='{esc(skey)}'>"
             f"{esc(slbl)} <span class='f-cnt'>{scnt}</span></button>"
         )
-    side_filter_btns_html = (
-        f"<button type='button' class='filter-btn active' data-filter-side='ALL'>전체 <span class='f-cnt'>{recent_total_cnt}</span></button>"
-        f"<button type='button' class='filter-btn' data-filter-side='BUY'>매수 <span class='f-cnt'>{recent_buy_cnt}</span></button>"
-        f"<button type='button' class='filter-btn' data-filter-side='SELL'>매도 <span class='f-cnt'>{recent_sell_cnt}</span></button>"
-    )
 
-    real_pnl_summary_html = (
-        f"<span class='bold {_pnl_cls(recent_real_pnl)}'>{_fmt_signed_krw(recent_real_pnl)}</span>"
-        if recent_has_real_pnl
+    comp_real_pnl_html = (
+        f"<span class='bold {_pnl_cls(completed_real_pnl)}'>{_fmt_signed_krw(completed_real_pnl)}</span>"
+        if completed_has_real_pnl
         else "<span class='muted'>-</span>"
+    )
+    unauth_chip_html = (
+        f"<div class='ts-chip ts-chip-danger'><span class='ts-lbl'>비인가 수동매매 (집계 제외)</span>"
+        f"<span class='ts-val bold'>{unauth_trade_cnt}건"
+        + (f" · 실현 {_fmt_signed_krw(unauth_real_pnl)}" if unauth_has_real_pnl else "")
+        + "</span></div>"
+        if unauth_trade_cnt > 0
+        else ""
     )
     recent_summary_strip = (
         "<div class='trade-summary-strip'>"
         f"<div class='ts-chip'><span class='ts-lbl'>조회 구간</span><span class='ts-val'>{esc(recent_window_start)} ~ {esc(recent_window_end)} ({recent_trading_days}거래일)</span></div>"
         f"<div class='ts-chip'><span class='ts-lbl'>당일 상태</span><span class='ts-val'>{today_status_text}</span></div>"
-        f"<div class='ts-chip'><span class='ts-lbl'>매수 / 매도</span><span class='ts-val'><span class='up bold'>매수 {recent_buy_cnt}건</span> ({recent_buy_amt:,}원) · <span class='down bold'>매도 {recent_sell_cnt}건</span> ({recent_sell_amt:,}원)</span></div>"
-        f"<div class='ts-chip'><span class='ts-lbl'>집계 실현손익</span><span class='ts-val'>{real_pnl_summary_html}</span></div>"
+        f"<div class='ts-chip'><span class='ts-lbl'>매매완료</span><span class='ts-val bold'>{completed_total_cnt}종목</span></div>"
+        f"<div class='ts-chip'><span class='ts-lbl'>3개 전략 실현손익</span><span class='ts-val'>{comp_real_pnl_html}</span></div>"
+        f"{unauth_chip_html}"
         "</div>"
     )
 
@@ -2589,121 +4034,157 @@ def render_dashboard_html(
         "<div class='filter-row'>"
         "<span class='filter-label'>전략</span>"
         f"<div class='filter-group' role='group' aria-label='전략 필터'>{''.join(strat_filter_btns)}</div>"
-        "</div>"
-        "<div class='filter-row'>"
-        "<span class='filter-label'>구분</span>"
-        f"<div class='filter-group' role='group' aria-label='매수/매도 필터'>{side_filter_btns_html}</div>"
-        f"<span class='filter-count' id='trade-filter-count'>표시 중: {recent_total_cnt}건 / 전체 {recent_total_cnt}건</span>"
+        f"<span class='filter-count' id='trade-filter-count'>표시 중: {completed_total_cnt}종목 / 전체 {completed_total_cnt}종목</span>"
         "</div>"
         "</div>"
     )
 
-    if recent_trades:
-        t10_rows_html: list[str] = []
-        t10_cards_html: list[str] = []
-        for tr in recent_trades:
-            skey = esc(str(tr.get("strategy_key") or DIRECT_STRATEGY_KEY))
-            slbl = esc(str(tr.get("strategy_label") or DIRECT_STRATEGY_LABEL))
-            bcls = esc(str(tr.get("badge_cls") or DIRECT_STRATEGY_BADGE_CLS))
-            strat_badge_html = (
-                f"<span class='pill-strat-other'>{slbl}</span>"
-                if bcls == DIRECT_STRATEGY_BADGE_CLS
-                else f"<span class='pill-strat {bcls}'>{slbl}</span>"
-            )
-            side = str(tr.get("side") or "").upper()
-            side_pill = (
-                "<span class='pill-buy'>매수</span>"
-                if side == "BUY"
-                else "<span class='pill-sell'>매도</span>"
-            )
-            dt_str = esc(str(tr.get("date") or ""))
-            tm_str = esc(str(tr.get("exec_time") or "-"))
-            name_esc = esc(str(tr.get("name") or ""))
-            ticker_esc = esc(str(tr.get("ticker") or ""))
-            qty_i = int(tr.get("qty") or 0)
-            px_str = _fmt_price(float(tr.get("exec_price") or 0.0))
-            amt_i = int(tr.get("exec_amount_krw") or 0)
-            ord_no_str = str(tr.get("ord_no") or "").strip()
-            reason_str = str(tr.get("reason") or "").strip()
-            sub_meta_parts = [p for p in (ticker_esc, esc(reason_str) if reason_str else "") if p]
-            sub_meta_html = " · ".join(sub_meta_parts)
+    if completed_rows:
+        c10_rows_html: list[str] = []
+        c10_cards_html: list[str] = []
+        for idx, cr in enumerate(completed_rows, start=1):
+            skey = esc(str(cr.get("strategy_key") or UNAUTHORIZED_STRATEGY_KEY))
+            slbl = str(cr.get("strategy_label") or UNAUTHORIZED_STRATEGY_LABEL)
+            bcls = str(cr.get("badge_cls") or UNAUTHORIZED_STRATEGY_BADGE_CLS)
+            is_unauth_row = bool(cr.get("is_unauthorized", skey not in AUTHORIZED_STRATEGY_KEYS))
+            strat_badge_html = _render_strat_badge(slbl, bcls, is_unauthorized=is_unauth_row)
+            done_badge_html = "<span class='pill-done'>매매완료</span>"
+            name_esc = esc(str(cr.get("name") or ""))
+            ticker_esc = esc(str(cr.get("ticker") or ""))
 
-            if tr.get("realized_pnl_krw") is not None:
-                pk = float(tr["realized_pnl_krw"])
-                pp = float(tr.get("realized_pnl_pct") or 0.0)
+            # 매수 일자 · 시간 & 매수 가격 / 수량
+            b_dt = esc(str(cr.get("buy_date") or ""))
+            b_tm = esc(str(cr.get("buy_time") or ""))
+            b_cnt = int(cr.get("buy_count") or 0)
+            b_qty = int(cr.get("buy_qty") or 0)
+            b_px = float(cr.get("buy_avg_price") or 0.0)
+            if b_dt:
+                buy_dt_html = f"{b_dt}" + (f"<div class='sub'>{b_tm}</div>" if b_tm else "")
+                buy_dt_plain = f"{b_dt} {b_tm}".strip()
+            else:
+                buy_dt_html = "<span class='muted'>-</span>"
+                buy_dt_plain = "-"
+
+            if b_qty > 0 and b_px > 0:
+                split_buy_sub = f"<div class='sub'>{b_cnt}회 분할 평균</div>" if b_cnt > 1 else ""
+                buy_px_qty_html = f"<span class='bold'>{_fmt_price(b_px)}</span> / {b_qty:,}주{split_buy_sub}"
+                buy_px_qty_plain = f"{_fmt_price(b_px)} / {b_qty:,}주" + (f" ({b_cnt}회 분할)" if b_cnt > 1 else "")
+            else:
+                buy_px_qty_html = "<span class='muted'>-</span>"
+                buy_px_qty_plain = "-"
+
+            # 매도 일자 · 시간 & 매도 가격 / 수량
+            s_dt = esc(str(cr.get("sell_date") or ""))
+            s_tm = esc(str(cr.get("sell_time") or ""))
+            s_cnt = int(cr.get("sell_count") or 0)
+            s_qty = int(cr.get("sell_qty") or 0)
+            s_px = float(cr.get("sell_avg_price") or 0.0)
+            if s_dt:
+                sell_dt_html = f"{s_dt}" + (f"<div class='sub'>{s_tm}</div>" if s_tm else "")
+                sell_dt_plain = f"{s_dt} {s_tm}".strip()
+            else:
+                sell_dt_html = "<span class='muted'>-</span>"
+                sell_dt_plain = "-"
+
+            if s_qty > 0:
+                split_sell_sub = f"<div class='sub'>{s_cnt}회 분할 평균</div>" if s_cnt > 1 else ""
+                sell_px_qty_html = f"<span class='bold'>{_fmt_price(s_px)}</span> / {s_qty:,}주{split_sell_sub}"
+                sell_px_qty_plain = f"{_fmt_price(s_px)} / {s_qty:,}주" + (f" ({s_cnt}회 분할)" if s_cnt > 1 else "")
+            else:
+                sell_px_qty_html = "<span class='muted'>-</span>"
+                sell_px_qty_plain = "-"
+
+            # 실현손익 (수익률%)
+            if cr.get("realized_pnl_krw") is not None:
+                pk = int(cr["realized_pnl_krw"])
+                pp = float(cr.get("realized_pnl_pct") or 0.0)
+                pk_cls = _pnl_cls(pk)
+                pp_cls = _pnl_cls(pp)
                 est_tag = (
-                    " <span class='sub' title='체결 원장 이동평균 단가 기준 추정'>(추정)</span>"
-                    if tr.get("pnl_estimated")
+                    "<div class='sub' title='체결 원장 이동평균 단가 기준 추정'>(추정)</div>"
+                    if cr.get("pnl_estimated")
                     else ""
                 )
                 pnl_cell = (
-                    f"<span class='bold {_pnl_cls(pk)}'>"
-                    f"{_fmt_signed_krw(pk)} ({_fmt_signed_pct(pp)})</span>{est_tag}"
+                    f"<span class='bold {pk_cls}'>{_fmt_signed_krw(pk)} ({_fmt_signed_pct(pp)})</span>"
+                    f"{est_tag}"
                 )
+                card_pnl_pct_html = f"<div class='m-pnl-pct {pp_cls}'>{_fmt_signed_pct(pp)}</div>"
+                card_pnl_krw_html = f"<div class='m-pnl-krw {pk_cls}'>{_fmt_signed_krw(pk)}</div>"
             else:
                 pnl_cell = "<span class='muted'>-</span>"
+                card_pnl_pct_html = "<div class='m-pnl-pct muted'>-</div>"
+                card_pnl_krw_html = ""
 
-            t10_rows_html.append(
-                f"<tr class='trade-item trade-row' data-strategy='{skey}' data-side='{esc(side)}'>"
-                f"<td class='ctr'>{dt_str}<div class='sub'>{tm_str}</div></td>"
+            row_cls_extra = " row-unauthorized" if is_unauth_row else ""
+            c10_rows_html.append(
+                f"<tr class='trade-item trade-row{row_cls_extra}' data-strategy='{skey}'>"
+                f"<td class='ctr muted'>{idx}</td>"
                 f"<td class='ctr'>{strat_badge_html}</td>"
-                f"<td class='bold'>{name_esc}<div class='sub'>{sub_meta_html}</div></td>"
-                f"<td class='ctr'>{side_pill}</td>"
-                f"<td class='num'>{qty_i:,}주</td>"
-                f"<td class='num'>{px_str}</td>"
-                f"<td class='num bold'>{amt_i:,}원"
-                + (f"<div class='sub'>#{esc(ord_no_str)}</div>" if ord_no_str else "")
-                + "</td>"
+                f"<td class='bold'>{name_esc}<div class='sub'>{ticker_esc}</div></td>"
+                f"<td class='ctr'>{buy_dt_html}</td>"
+                f"<td class='num'>{buy_px_qty_html}</td>"
+                f"<td class='ctr'>{sell_dt_html}</td>"
+                f"<td class='num'>{sell_px_qty_html}</td>"
                 f"<td class='num'>{pnl_cell}</td>"
+                f"<td class='ctr'>{done_badge_html}</td>"
                 "</tr>"
             )
-            t10_cards_html.append(
-                f"<article class='m-card trade-card trade-item' data-strategy='{skey}' data-side='{esc(side)}'>"
+            card_extra = " m-card-danger" if is_unauth_row else ""
+            c10_cards_html.append(
+                f"<article class='m-card trade-card trade-item{card_extra}' data-strategy='{skey}'>"
                 "<div class='m-card-head'>"
-                f"<div class='m-badges'>{strat_badge_html} {side_pill}</div>"
-                f"<div class='m-date'>{dt_str} {tm_str}</div>"
-                "</div>"
-                "<div class='m-trade-title-row'>"
+                "<div class='m-card-title-wrap'>"
+                f"<div class='m-badges'>{strat_badge_html} {done_badge_html}</div>"
                 f"<div class='m-stock-name'>{name_esc} <span class='m-ticker'>{ticker_esc}</span></div>"
-                f"<div class='m-trade-pnl'>{pnl_cell}</div>"
                 "</div>"
-                "<div class='m-grid m-grid-3'>"
-                f"<div class='m-kv'><span class='m-k'>수량</span><span class='m-v'>{qty_i:,}주</span></div>"
-                f"<div class='m-kv'><span class='m-k'>체결가</span><span class='m-v'>{px_str}</span></div>"
-                f"<div class='m-kv'><span class='m-k'>체결금액</span><span class='m-v bold'>{amt_i:,}원</span></div>"
+                "<div class='m-card-pnl'>"
+                f"{card_pnl_pct_html}"
+                f"{card_pnl_krw_html}"
                 "</div>"
-                + (
-                    f"<div class='m-foot-note'>{esc(reason_str)}"
-                    + (f" · 주문 #{esc(ord_no_str)}" if ord_no_str else "")
-                    + "</div>"
-                    if (reason_str or ord_no_str)
-                    else ""
-                )
-                + "</article>"
+                "</div>"
+                "<div class='m-grid'>"
+                f"<div class='m-kv'><span class='m-k'>매수 일자 · 시간</span><span class='m-v'>{buy_dt_plain}</span></div>"
+                f"<div class='m-kv'><span class='m-k'>매수 가격 / 수량</span><span class='m-v'>{buy_px_qty_plain}</span></div>"
+                f"<div class='m-kv'><span class='m-k'>매도 일자 · 시간</span><span class='m-v'>{sell_dt_plain}</span></div>"
+                f"<div class='m-kv'><span class='m-k'>매도 가격 / 수량</span><span class='m-v bold'>{sell_px_qty_plain}</span></div>"
+                "</div>"
+                "</article>"
             )
 
+        tfoot_pnl_html = (
+            f"<span class='bold {_pnl_cls(completed_real_pnl)}'>{_fmt_signed_krw(completed_real_pnl)}</span>"
+            if completed_has_real_pnl
+            else "<span class='muted'>-</span>"
+        )
         recent_10d_body = (
             f"{recent_summary_strip}"
             f"{filter_toolbar_html}"
             "<div class='table-wrap desktop-only' id='trades-10d-table-wrap'><table id='trades-10d-table'>"
             "<thead><tr>"
-            "<th>일자 · 시간</th><th>전략</th><th>종목명 (코드)</th><th>구분</th>"
-            "<th>수량</th><th>체결가</th><th>체결금액</th><th>실현손익 (수익률%)</th>"
+            "<th>#</th><th>전략</th><th>종목명 (코드)</th><th>매수 일자 · 시간</th>"
+            "<th>매수 가격 / 수량</th><th>매도 일자 · 시간</th><th>매도 가격 / 수량</th>"
+            "<th>실현손익 (수익률%)</th><th>상태</th>"
             "</tr></thead>"
-            f"<tbody>{''.join(t10_rows_html)}</tbody>"
+            f"<tbody>{''.join(c10_rows_html)}</tbody>"
+            "<tfoot><tr class='sum-row'>"
+            "<td colspan='3' class='bold'>매매완료 합계<div class='sub'>비인가 수동매매 제외</div></td>"
+            "<td class='ctr muted'>매수 합계</td>"
+            f"<td class='num muted'>{completed_buy_amt_sum:,}원</td>"
+            "<td class='ctr muted'>매도 합계</td>"
+            f"<td class='num bold'>{completed_sell_amt_sum:,}원</td>"
+            f"<td class='num'>{tfoot_pnl_html}</td>"
+            f"<td class='ctr bold'>{completed_total_cnt}종목</td>"
+            "</tr></tfoot>"
             "</table></div>"
-            f"<div class='mobile-cards mobile-only' id='trades-10d-cards'>{''.join(t10_cards_html)}</div>"
+            f"<div class='mobile-cards mobile-only' id='trades-10d-cards'>{''.join(c10_cards_html)}</div>"
             "<div id='trades-10d-empty-filter' class='empty-box' style='display:none;'>"
-            "선택한 전략·구분 조건에 해당하는 매매 내역이 없습니다.</div>"
+            "선택한 전략 조건에 해당하는 매매완료 종목이 없습니다.</div>"
         )
     else:
         recent_10d_body = (
             f"{recent_summary_strip}"
-            f"{filter_toolbar_html}"
-            "<div class='empty-box'>"
-            f"최근 {recent_trading_days}거래일({esc(recent_window_start)} ~ {esc(recent_window_end)}) "
-            "매수·매도 체결 내역이 없습니다."
-            "</div>"
+            "<div class='empty-box'>최근 10일간 매매완료된 종목이 없습니다.</div>"
         )
 
     # 3) 3개 전략 일일 매매·손익 통합 현황 섹션 (3분봉 단타 · 주봉 마스터 · 거북선 라인)
@@ -2717,7 +4198,8 @@ def render_dashboard_html(
         tot_real = 0
         tot_unreal = 0
         for st_item in strat_list:
-            tot_alloc += int(st_item["allocated_capital_krw"])
+            alloc_i = int(st_item["allocated_capital_krw"])
+            tot_alloc += alloc_i
             tot_open += int(st_item["open_positions_count"])
             tot_buys += int(st_item["today_buys"])
             tot_sells += int(st_item["today_sells"])
@@ -2740,55 +4222,106 @@ def render_dashboard_html(
             r_pnl = int(st_item["today_realized_pnl_krw"])
             u_pnl = int(st_item["unrealized_pnl_krw"])
             t_pnl = int(st_item["total_pnl_krw"])
+            s_ret = round((t_pnl / alloc_i) * 100.0, 2) if alloc_i > 0 else 0.0
             s_rows_html.append(
                 "<tr>"
                 f"<td><span class='pill-strat {esc(str(st_item['badge_cls']))}'>{esc(str(st_item['label']))}</span>"
                 f"<div class='sub'>{esc(str(st_item['key']))}</div></td>"
                 f"<td class='ctr'>{conn_pill}</td>"
-                f"<td class='num'>{int(st_item['allocated_capital_krw']):,}원</td>"
+                f"<td class='num'>{alloc_i:,}원</td>"
                 f"<td class='ctr bold'>{int(st_item['open_positions_count'])}종목<div class='sub'>{esc(open_sub)}</div></td>"
                 f"<td class='ctr'>매수 {int(st_item['today_buys'])} / 매도 {int(st_item['today_sells'])}"
                 f"<div class='sub'>차단 {int(st_item['today_blocked'])}건</div></td>"
                 f"<td class='num bold {_pnl_cls(r_pnl)}'>{_fmt_signed_krw(r_pnl)}</td>"
                 f"<td class='num bold {_pnl_cls(u_pnl)}'>{_fmt_signed_krw(u_pnl)}</td>"
-                f"<td class='num bold {_pnl_cls(t_pnl)}'>{_fmt_signed_krw(t_pnl)}</td>"
+                f"<td class='num bold {_pnl_cls(t_pnl)}'>{_fmt_signed_krw(t_pnl)}"
+                f"<div class='sub {_pnl_cls(s_ret)}'>{_fmt_signed_pct(s_ret)}</div></td>"
                 f"<td class='ctr muted'>{esc(upd)}{rep_sub}</td>"
                 "</tr>"
             )
         tot_sum_pnl = tot_real + tot_unreal
+        tot_ret_pct = round((tot_sum_pnl / tot_alloc) * 100.0, 2) if tot_alloc > 0 else 0.0
+        reserve_slot_krw = max(0, base_capital - tot_alloc) if base_capital >= tot_alloc else DEFAULT_RESERVE_SLOT_CAPITAL_KRW
+
+        unauth_sep_row = ""
+        if has_unauthorized:
+            unauth_sep_row = (
+                "<div class='unauth-separate-box'>"
+                f"<span class='pill-strat {UNAUTHORIZED_STRATEGY_BADGE_CLS}'>{esc(UNAUTHORIZED_STRATEGY_LABEL)}</span> "
+                f"<span class='bold'>3개 전략 합계·수익률 집계 제외 항목</span> · "
+                f"미인가 체결 {unauth_trade_cnt}건 / 미인가 보유 {unauth_holding_cnt}종목 · "
+                f"실현손익 <span class='bold {_pnl_cls(unauth_real_pnl)}'>{_fmt_signed_krw(unauth_real_pnl)}</span> · "
+                f"평가손익 <span class='bold {_pnl_cls(unauth_unreal_pnl)}'>{_fmt_signed_krw(unauth_unreal_pnl)}</span> · "
+                f"합계 <span class='bold {_pnl_cls(unauth_total_pnl)}'>{_fmt_signed_krw(unauth_total_pnl)}</span>"
+                "</div>"
+            )
+
         strat_table_html = (
             "<div class='table-wrap'><table>"
             "<thead><tr>"
             "<th>전략명</th><th>상태</th><th>배정 자본금</th><th>보유 포지션</th>"
             "<th>당일 체결 (매수/매도)</th><th>당일 실현손익</th><th>보유 평가손익</th>"
-            "<th>전략 합산손익</th><th>원장 갱신 / 리포트</th>"
+            "<th>전략 합산손익 (수익률)</th><th>원장 갱신 / 리포트</th>"
             "</tr></thead>"
             f"<tbody>{''.join(s_rows_html)}</tbody>"
-            "<tfoot><tr class='sum-row'>"
-            "<td colspan='2' class='bold'>3개 전략 합계</td>"
+            "<tfoot>"
+            "<tr class='sum-row'>"
+            "<td colspan='2' class='bold'>3개 전략 합계<div class='sub'>비인가 수동매매 제외</div></td>"
             f"<td class='num bold'>{tot_alloc:,}원</td>"
             f"<td class='ctr bold'>{tot_open}종목</td>"
             f"<td class='ctr bold'>매수 {tot_buys} / 매도 {tot_sells} (차단 {tot_blk})</td>"
             f"<td class='num bold {_pnl_cls(tot_real)}'>{_fmt_signed_krw(tot_real)}</td>"
             f"<td class='num bold {_pnl_cls(tot_unreal)}'>{_fmt_signed_krw(tot_unreal)}</td>"
-            f"<td class='num bold {_pnl_cls(tot_sum_pnl)}'>{_fmt_signed_krw(tot_sum_pnl)}</td>"
+            f"<td class='num bold {_pnl_cls(tot_sum_pnl)}'>{_fmt_signed_krw(tot_sum_pnl)}"
+            f"<div class='sub {_pnl_cls(tot_ret_pct)}'>{_fmt_signed_pct(tot_ret_pct)}</div></td>"
             "<td></td>"
-            "</tr></tfoot>"
+            "</tr>"
+            "<tr class='reserve-row'>"
+            "<td colspan='2' class='muted bold'>신규 전략 예비 슬롯</td>"
+            f"<td class='num muted bold'>{reserve_slot_krw:,}원</td>"
+            f"<td colspan='6' class='muted'>총 원금 {base_capital:,}원 = 운영 3개 전략 합계 {tot_alloc:,}원 + 신규 전략 예비 슬롯 {reserve_slot_krw:,}원</td>"
+            "</tr>"
+            "</tfoot>"
             "</table></div>"
+            f"{unauth_sep_row}"
         )
         strategy_section_html = f"""
-  <section class="panel">
+  <section class="panel" id="section-strategies">
     <div class="sec-head">
       <h2>3. 전략별 일일 매매·손익 통합 현황 (3분봉 단타 · 주봉 마스터 · 거북선 라인)</h2>
-      <span class="sec-sub">각 전략 원장(JSON/CSV) 읽기 전용 자동 집계 · 좌우 스크롤 지원</span>
+      <span class="sec-sub">전략당 10,000,000원 (운영 3개 30,000,000원 + 예비 슬롯 {reserve_slot_krw:,}원) · 비인가 수동매매 집계 제외</span>
     </div>
     {strat_table_html}
   </section>"""
     else:
         strategy_section_html = ""
 
-    # 4) 최근 30영업일 일별 결산 요약 테이블 (최신일 상단)
-    recent_30_equity = list(reversed(equity_history[-30:]))
+    # 4) 최근 30영업일 일별 결산 요약 테이블 (그래프 제거 + 실제 매매 발생일만 표시, 무매매 일자 생략)
+    traded_dates: set[str] = set()
+    for src_rows in (
+        all_executions_history,
+        today_executions,
+        recent_trades,
+        strat_ov.get("all_strategy_trades") or (),
+    ):
+        for item in src_rows:
+            if item.get("is_blocked") or item.get("is_cancelled"):
+                continue
+            status_up = str(item.get("status") or "").strip().upper()
+            if status_up in _NON_EXEC_STATUSES:
+                continue
+            side = str(item.get("side") or "").strip().upper()
+            qty = int(round(float(item.get("cntr_qty", item.get("qty", 0)) or 0)))
+            is_filled = bool(item.get("is_filled", qty > 0))
+            dt_s = str(item.get("date") or "").strip()[:10]
+            if dt_s and side in ("BUY", "SELL") and is_filled and qty > 0:
+                traded_dates.add(dt_s)
+
+    recent_30_equity = [
+        r
+        for r in reversed(equity_history[-30:])
+        if str(r.get("date") or "").strip()[:10] in traded_dates
+    ]
     if recent_30_equity:
         eq_rows_html = []
         for r in recent_30_equity:
@@ -2809,7 +4342,7 @@ def render_dashboard_html(
                 "</tr>"
             )
         equity_table_body = (
-            "<div class='table-wrap'><table>"
+            "<div class='table-wrap'><table id='daily-equity-table'>"
             "<thead><tr>"
             "<th>일자</th><th>총 평가자산</th><th>가용 예수금</th><th>총 매입금액</th>"
             "<th>총 평가손익</th><th>전일 대비 (원/%)</th><th>누적 수익률</th><th>보유</th>"
@@ -2818,50 +4351,78 @@ def render_dashboard_html(
             "</table></div>"
         )
     else:
-        equity_table_body = "<div class='empty-box'>일별 자산 결산 이력이 없습니다.</div>"
+        equity_table_body = "<div class='empty-box'>최근 30영업일 내 매매 발생 일자가 없습니다.</div>"
 
-    # 5) 누적 체결 원장 최근 50건 (최신순)
-    recent_50_ledger = list(reversed(all_executions_history[-50:]))
-    if recent_50_ledger:
+    # 5) 누적 체결 원장 (보유 중 종목 제외, 전량 청산 완결 거래만 핵심 5개 컬럼으로 표시)
+    cum_completed_rows = build_completed_cumulative_ledger(
+        account_holdings=holdings,
+        all_executions_history=all_executions_history,
+        today_executions=today_executions,
+        strategy_overview=strat_ov,
+        max_rows=50,
+    )
+    if cum_completed_rows:
         led_rows_html = []
-        for ex in recent_50_ledger:
-            side_pill = (
-                "<span class='pill-buy'>매수</span>"
-                if ex.get("side") == "BUY"
-                else "<span class='pill-sell'>매도</span>"
-            )
+        for ex in cum_completed_rows:
+            name_esc = esc(str(ex.get("name") or ""))
+            ticker_esc = esc(str(ex.get("ticker") or ""))
+            b_qty = int(ex.get("buy_qty") or 0)
+            b_px = float(ex.get("buy_avg_price") or 0.0)
+            b_cnt = int(ex.get("buy_count") or 0)
+            if b_qty > 0 and b_px > 0:
+                b_sub = f"<div class='sub'>{b_cnt}회 분할 평균</div>" if b_cnt > 1 else ""
+                buy_cell = f"<span class='bold'>{_fmt_price(b_px)}</span> / {b_qty:,}주{b_sub}"
+            else:
+                buy_cell = "<span class='muted'>-</span>"
+
+            s_qty = int(ex.get("sell_qty") or 0)
+            s_px = float(ex.get("sell_avg_price") or 0.0)
+            s_cnt = int(ex.get("sell_count") or 0)
+            if s_qty > 0:
+                s_sub = f"<div class='sub'>{s_cnt}회 분할 평균</div>" if s_cnt > 1 else ""
+                sell_cell = f"<span class='bold'>{_fmt_price(s_px)}</span> / {s_qty:,}주{s_sub}"
+            else:
+                sell_cell = "<span class='muted'>-</span>"
+
+            # 이익가: 전략 원장 목표 익절가 우선, 미기록 시 실현 이익금액(>0) 또는 '-'
+            tp_px = ex.get("target_price")
+            r_pnl = ex.get("realized_pnl_krw")
+            if tp_px is not None and float(tp_px) > 0:
+                profit_cell = f"<span class='bold up'>{_fmt_price(float(tp_px))}</span><div class='sub'>목표 익절가</div>"
+            elif r_pnl is not None and int(r_pnl) > 0:
+                profit_cell = f"<span class='bold up'>{_fmt_signed_krw(int(r_pnl))}</span><div class='sub'>실현 이익</div>"
+            else:
+                profit_cell = "<span class='muted'>-</span>"
+
+            # 손절가: 전략 원장 손절 기준가 우선, 미기록 시 '-'
+            sl_px = ex.get("stop_price")
+            if sl_px is not None and float(sl_px) > 0:
+                stop_cell = f"<span class='bold down'>{_fmt_price(float(sl_px))}</span><div class='sub'>손절 기준가</div>"
+            else:
+                stop_cell = "<span class='muted'>-</span>"
+
             led_rows_html.append(
                 "<tr>"
-                f"<td class='ctr'>{esc(str(ex.get('date') or ''))}</td>"
-                f"<td class='ctr'>{esc(str(ex.get('exec_time') or '-'))}</td>"
-                f"<td class='bold'>{esc(str(ex.get('name') or ''))}<div class='sub'>{esc(str(ex.get('ticker') or ''))}</div></td>"
-                f"<td class='ctr'>{side_pill}</td>"
-                f"<td class='num'>{int(ex.get('qty') or 0):,}주</td>"
-                f"<td class='num'>{_fmt_price(float(ex.get('exec_price') or 0.0))}</td>"
-                f"<td class='num bold'>{int(ex.get('exec_amount_krw') or 0):,}원</td>"
-                f"<td class='ctr'><span class='pill-ok'>{esc(str(ex.get('status') or '체결'))}</span></td>"
-                f"<td class='ctr muted'>{esc(str(ex.get('ord_no') or '-'))}</td>"
+                f"<td class='bold'>{name_esc}<div class='sub'>{ticker_esc}</div></td>"
+                f"<td class='num'>{buy_cell}</td>"
+                f"<td class='num'>{sell_cell}</td>"
+                f"<td class='num'>{profit_cell}</td>"
+                f"<td class='num'>{stop_cell}</td>"
                 "</tr>"
             )
         ledger_body = (
-            "<div class='table-wrap'><table>"
+            "<div class='table-wrap'><table id='cumulative-ledger-table'>"
             "<thead><tr>"
-            "<th>체결일</th><th>시간</th><th>종목명 (코드)</th><th>구분</th>"
-            "<th>수량</th><th>체결가</th><th>체결금액</th><th>상태</th><th>주문번호</th>"
+            "<th>종목명 (코드)</th><th>매수 가격 / 수량</th><th>매도 가격 / 수량</th>"
+            "<th>이익가</th><th>손절가</th>"
             "</tr></thead>"
             f"<tbody>{''.join(led_rows_html)}</tbody>"
             "</table></div>"
         )
     else:
         ledger_body = (
-            "<div class='empty-box'>누적 체결 원장(data/all_executions_history.csv) 내역이 아직 없습니다.</div>"
+            "<div class='empty-box'>완결된 누적 체결 내역이 없습니다.</div>"
         )
-
-    chart_img_html = (
-        f"<div class='chart-box'><img src='{chart_data_uri}' alt='일자별 총자산 추이 차트'></div>"
-        if chart_data_uri
-        else ""
-    )
 
     return f"""<!DOCTYPE html>
 <html lang="ko">
@@ -3074,22 +4635,6 @@ def render_dashboard_html(
     font-weight: 600;
   }}
 
-  .chart-box {{
-    background: #FFFFFF;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 8px;
-    margin-bottom: 14px;
-    text-align: center;
-  }}
-  .chart-box img {{
-    max-width: 100%;
-    height: auto;
-    display: block;
-    margin: 0 auto;
-    background: #FFFFFF;
-  }}
-
   .table-wrap {{
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
@@ -3216,6 +4761,17 @@ def render_dashboard_html(
     font-size: 0.73rem;
     font-weight: 700;
   }}
+  .pill-done {{
+    display: inline-block;
+    background: #ECFDF5;
+    color: #047857;
+    border: 1px solid #A7F3D0;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    white-space: nowrap;
+  }}
   .pill-wait {{
     background: #EFF6FF;
     color: #1D4ED8;
@@ -3248,6 +4804,12 @@ def render_dashboard_html(
     color: #B45309;
     border: 1px solid #FDE68A;
   }}
+  .pill-strat-unauthorized {{
+    background: #FEF2F2;
+    color: #B91C1C;
+    border: 1px solid #FCA5A5;
+    font-weight: 800;
+  }}
   .pill-strat-other {{
     display: inline-block;
     padding: 2px 8px;
@@ -3258,6 +4820,56 @@ def render_dashboard_html(
     color: #475569;
     border: 1px solid #CBD5E1;
     white-space: nowrap;
+  }}
+  .pill-cond {{
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    background: #F8FAFC;
+    color: #1E293B;
+    border: 1px solid #CBD5E1;
+    white-space: nowrap;
+  }}
+  .alert-banner-danger {{
+    background: #FEF2F2;
+    border: 1.5px solid #FCA5A5;
+    border-left: 5px solid #DC2626;
+    border-radius: 9px;
+    padding: 12px 15px;
+    margin-bottom: 16px;
+    color: #991B1B;
+  }}
+  .alert-banner-title {{
+    font-size: 0.94rem;
+    font-weight: 800;
+    margin-bottom: 4px;
+    color: #B91C1C;
+  }}
+  .alert-banner-body {{
+    font-size: 0.82rem;
+    line-height: 1.5;
+    word-break: keep-all;
+  }}
+  .ts-chip-danger {{
+    background: #FEF2F2;
+    border-color: #FCA5A5;
+    color: #991B1B;
+  }}
+  .ts-chip-danger .ts-lbl, .ts-chip-danger .ts-val {{ color: #B91C1C; }}
+  tr.row-unauthorized td {{ background: #FFF5F5; }}
+  tr.reserve-row td {{ background: #F8FAFC; font-size: 0.80rem; }}
+  .m-card-danger {{ border-color: #FCA5A5; background: #FFFBFB; }}
+  .unauth-separate-box {{
+    margin-top: 10px;
+    padding: 9px 12px;
+    border-radius: 8px;
+    background: #FEF2F2;
+    border: 1px solid #FCA5A5;
+    font-size: 0.81rem;
+    color: #991B1B;
+    line-height: 1.5;
   }}
   .empty-box {{
     padding: 20px 14px;
@@ -3326,7 +4938,7 @@ def render_dashboard_html(
     </div>
     <button type="button" class="refresh-btn" onclick="window.location.reload()">화면 새로고침</button>
   </div>
-
+{unauth_banner_html}
   <div class="kpi-grid">
     <div class="kpi">
       <div class="kpi-lbl">총 평가자산 (원)</div>
@@ -3354,41 +4966,40 @@ def render_dashboard_html(
       <div class="kpi-sub">매입 {total_purchase:,}원 · 평가 {total_eval:,}원</div>
     </div>
     <div class="kpi">
-      <div class="kpi-lbl">최근 {recent_trading_days}거래일 매매</div>
-      <div class="kpi-val">{recent_total_cnt}건</div>
-      <div class="kpi-sub">매수 {recent_buy_cnt} / 매도 {recent_sell_cnt} · 오늘 {len(today_executions)}건</div>
+      <div class="kpi-lbl">최근 {recent_trading_days}거래일 매매완료</div>
+      <div class="kpi-val">{completed_total_cnt}종목</div>
+      <div class="kpi-sub">체결 {recent_total_cnt}건 (매수 {recent_buy_cnt} / 매도 {recent_sell_cnt}) · 오늘 {len(today_executions)}건</div>
     </div>
   </div>
 
   <section class="panel" id="section-holdings">
     <div class="sec-head">
       <h2>1. 현재 보유 종목 전체 ({holdings_count}종목)</h2>
-      <span class="sec-sub">수익률 높은 순 정렬 · 수익 빨강 / 손실 파랑</span>
+      <span class="sec-sub">잔여 수량 1주 이상 보유 종목 · 수익률 높은 순 정렬 · 수익 빨강 / 손실 파랑</span>
     </div>
     {holdings_section_body}
   </section>
 
   <section class="panel" id="section-recent-10d">
     <div class="sec-head">
-      <h2>2. 최근 10일간 매매 종목 전체 ({recent_total_cnt}건)</h2>
-      <span class="sec-sub">{esc(recent_window_start)} ~ {esc(recent_window_end)}{esc(api_cov_note)}</span>
+      <h2>2. 최근 10일간 매매완료 종목 ({completed_total_cnt}종목)</h2>
+      <span class="sec-sub">{esc(recent_window_start)} ~ {esc(recent_window_end)}{esc(api_cov_note)} · 전량 청산(보유 0주) 종목만 표시</span>
     </div>
     {recent_10d_body}
   </section>
 {strategy_section_html}
-  <section class="panel">
+  <section class="panel" id="section-daily-equity">
     <div class="sec-head">
-      <h2>4. 일자별 총자산 추이 및 최근 30영업일 결산 요약</h2>
-      <span class="sec-sub">누적 원장: data/daily_equity_history.csv ({len(equity_history)}일 기록)</span>
+      <h2>4. 최근 30영업일 일자별 결산 요약 (매매 발생일 {len(recent_30_equity)}일)</h2>
+      <span class="sec-sub">누적 원장: data/daily_equity_history.csv · 매매(체결) 0건 일자 생략</span>
     </div>
-    {chart_img_html}
     {equity_table_body}
   </section>
 
-  <section class="panel">
+  <section class="panel" id="section-cumulative-ledger">
     <div class="sec-head">
-      <h2>5. 누적 체결 원장 (최근 50건)</h2>
-      <span class="sec-sub">누적 원장: data/all_executions_history.csv (총 {len(all_executions_history)}건)</span>
+      <h2>5. 누적 체결 원장 (완결 거래 {len(cum_completed_rows)}건)</h2>
+      <span class="sec-sub">보유 중 종목 제외 · 전량 청산 완결 거래만 종목·사이클별 1줄 표시</span>
     </div>
     {ledger_body}
   </section>
@@ -3402,9 +5013,7 @@ def render_dashboard_html(
   var filterBar = document.getElementById('trades-10d-filters');
   if (!filterBar) return;
   var curStrat = 'ALL';
-  var curSide = 'ALL';
   var stratBtns = filterBar.querySelectorAll('[data-filter-strategy]');
-  var sideBtns = filterBar.querySelectorAll('[data-filter-side]');
   var rows = document.querySelectorAll('#trades-10d-table tbody .trade-item');
   var cards = document.querySelectorAll('#trades-10d-cards .trade-item');
   var countEl = document.getElementById('trade-filter-count');
@@ -3415,19 +5024,17 @@ def render_dashboard_html(
     var shown = 0;
     for (var i = 0; i < rows.length; i++) {{
       var r = rows[i];
-      var ok = (curStrat === 'ALL' || r.getAttribute('data-strategy') === curStrat)
-            && (curSide === 'ALL' || r.getAttribute('data-side') === curSide);
+      var ok = (curStrat === 'ALL' || r.getAttribute('data-strategy') === curStrat);
       r.style.display = ok ? '' : 'none';
       if (ok) shown++;
     }}
     for (var j = 0; j < cards.length; j++) {{
       var c = cards[j];
-      var okc = (curStrat === 'ALL' || c.getAttribute('data-strategy') === curStrat)
-             && (curSide === 'ALL' || c.getAttribute('data-side') === curSide);
+      var okc = (curStrat === 'ALL' || c.getAttribute('data-strategy') === curStrat);
       c.style.display = okc ? '' : 'none';
     }}
     if (countEl) {{
-      countEl.textContent = '표시 중: ' + shown + '건 / 전체 ' + totalCount + '건';
+      countEl.textContent = '표시 중: ' + shown + '종목 / 전체 ' + totalCount + '종목';
     }}
     if (emptyEl && totalCount > 0) {{
       emptyEl.style.display = shown === 0 ? '' : 'none';
@@ -3438,14 +5045,6 @@ def render_dashboard_html(
     stratBtns[a].addEventListener('click', function() {{
       curStrat = this.getAttribute('data-filter-strategy') || 'ALL';
       for (var k = 0; k < stratBtns.length; k++) stratBtns[k].classList.remove('active');
-      this.classList.add('active');
-      applyFilters();
-    }});
-  }}
-  for (var b = 0; b < sideBtns.length; b++) {{
-    sideBtns[b].addEventListener('click', function() {{
-      curSide = this.getAttribute('data-filter-side') || 'ALL';
-      for (var k = 0; k < sideBtns.length; k++) sideBtns[k].classList.remove('active');
       this.classList.add('active');
       applyFilters();
     }});
@@ -3529,6 +5128,7 @@ def run_account_dashboard(
     now_kst: datetime | None = None,
     open_browser: bool = False,
     strategy_dirs: dict[str, Path | str] | None = None,
+    synced_ledgers_dir: Path | str | None = None,
     recent_trading_days: int = DEFAULT_RECENT_TRADING_DAYS,
 ) -> dict[str, Any]:
     now = now_kst or datetime.now(KST)
@@ -3548,11 +5148,12 @@ def run_account_dashboard(
         r for r in api_recent_executions if str(r.get("date") or "") == as_of_date
     ]
 
-    # 1-B) 3개 전략(3분봉 단타 · 주봉 마스터 · 거북선 라인) 로컬 원장 읽기 전용 집계
+    # 1-B) 3개 전략(3분봉 단타 · 주봉 마스터 · 거북선 라인) 원장 읽기 전용 집계
     strategy_overview = collect_strategy_ledgers(
         as_of_date=as_of_date,
         account_holdings=account_summary.get("holdings") or (),
         strategy_dirs=strategy_dirs,
+        synced_ledgers_dir=synced_ledgers_dir,
     )
 
     # 2) 일별 자산 및 누적 체결 원장 갱신 (최근 10거래일 키움 API 체결 일괄 업서트 · 중복 방지)
@@ -3568,7 +5169,7 @@ def run_account_dashboard(
         csv_path=executions_csv,
     )
 
-    # 2-B) 최근 10거래일 통합 매매 기록 집계 (키움 API + 누적 원장 + 로컬 전략 CSV 결합)
+    # 2-B) 최근 10거래일 통합 매매 기록 집계 (2단계 매칭 + 비인가 수동매매 감지)
     recent_10d_summary = build_recent_10d_trades(
         as_of_date=as_of_date,
         api_executions=api_recent_executions,
@@ -3578,23 +5179,36 @@ def run_account_dashboard(
         api_query_meta=api.last_recent_query_meta,
     )
 
-    # 3) 순백색(#FFFFFF) 자산 추이 차트 및 PC+모바일 HTML 대시보드 생성 (reports + docs 동일 복사)
-    chart_data_uri = render_equity_chart(
-        equity_history,
-        initial_capital_krw=cap_krw,
-        output_png_path=chart_png_path,
+    # 2-C) 비인가 보유 감지용 요약 및 최근 10일간 매매완료 종목 집계
+    unified_summary = build_unified_trade_summary(
+        account_holdings=account_summary.get("holdings") or (),
+        recent_trades=recent_10d_summary["trades"],
+        all_executions_history=all_executions,
+        strategy_overview=strategy_overview,
     )
+    completed_10d_summary = build_completed_10d_trades(
+        account_holdings=account_summary.get("holdings") or (),
+        recent_trades=recent_10d_summary["trades"],
+        all_executions_history=all_executions,
+        strategy_overview=strategy_overview,
+        window_start=str(recent_10d_summary.get("window_start") or ""),
+        window_end=str(recent_10d_summary.get("window_end") or ""),
+    )
+
+    # 3) 순백색(#FFFFFF) PC+모바일 HTML 대시보드 생성 (그래프 제거, reports + docs 동일 복사)
     html_doc = render_dashboard_html(
         account_summary=account_summary,
         today_executions=today_executions,
         equity_history=equity_history,
         all_executions_history=all_executions,
-        chart_data_uri=chart_data_uri,
+        chart_data_uri="",
         as_of_date=as_of_date,
         generated_at_kst=generated_at_kst,
         initial_capital_krw=cap_krw,
         strategy_overview=strategy_overview,
         recent_10d_summary=recent_10d_summary,
+        unified_summary=unified_summary,
+        completed_10d_summary=completed_10d_summary,
     )
     rep_file, doc_file = write_dashboard_reports(
         html_doc,
@@ -3613,6 +5227,8 @@ def run_account_dashboard(
         "api_recent_executions": api_recent_executions,
         "recent_10d_summary": recent_10d_summary,
         "recent_10d_trades": recent_10d_summary["trades"],
+        "completed_10d_summary": completed_10d_summary,
+        "unified_summary": unified_summary,
         "api_recent_query_meta": dict(api.last_recent_query_meta),
         "strategy_overview": strategy_overview,
         "equity_history_count": len(equity_history),
