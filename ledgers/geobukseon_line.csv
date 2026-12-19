@@ -1,0 +1,3 @@
+﻿date,time,strategy_id,strategy_name,ord_no,code,name,side,qty,price
+2026-12-18,09:41:46,geobukseon_line,거북선 라인,0063651,115440,우리넷,BUY,117,12765
+2026-12-18,09:52:27,geobukseon_line,거북선 라인,0072523,115440,우리넷,SELL,58,14070
