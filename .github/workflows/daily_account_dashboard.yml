@@ -48,7 +48,7 @@ jobs:
         run: |
           python account_dashboard.py
 
-      - name: Verify self-contained chart and security hygiene
+      - name: Verify dashboard outputs and security hygiene
         run: |
           python - <<'PY'
           from pathlib import Path
@@ -63,12 +63,11 @@ jobs:
                       sys.exit(1)
                   fp.unlink()
 
-          # 2) 산출물 존재 및 docs/index.html base64 차트 인라인 임베드 검증
+          # 2) 산출물 존재 및 reports/docs 동일성 검증
           required = [
               Path("data/daily_equity_history.csv"),
               Path("data/all_executions_history.csv"),
               Path("reports/latest_account_dashboard.html"),
-              Path("reports/equity_curve.png"),
               Path("docs/index.html"),
           ]
           for p in required:
@@ -76,9 +75,10 @@ jobs:
                   print(f"MISSING OUTPUT: {p}", file=sys.stderr)
                   sys.exit(1)
 
-          docs_html = Path("docs/index.html").read_text(encoding="utf-8")
-          if "data:image/png;base64," not in docs_html:
-              print("ERROR: docs/index.html does not contain inline base64 chart!", file=sys.stderr)
+          rep_bytes = Path("reports/latest_account_dashboard.html").read_bytes()
+          doc_bytes = Path("docs/index.html").read_bytes()
+          if rep_bytes != doc_bytes:
+              print("ERROR: reports/latest_account_dashboard.html != docs/index.html!", file=sys.stderr)
               sys.exit(1)
 
           print("Security & output verification passed.")
@@ -103,7 +103,6 @@ jobs:
             data/daily_equity_history.csv \
             data/all_executions_history.csv \
             reports/latest_account_dashboard.html \
-            reports/equity_curve.png \
             docs/index.html
 
           # 스테이징 영역에 .env 또는 토큰 캐시가 없는지 2차 차단
