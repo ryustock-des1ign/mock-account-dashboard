@@ -467,6 +467,12 @@ def test_end_to_end_pipeline_generates_white_dashboard_and_docs_copy(tmp_path: P
         chart_png_path=chart_path,
         now_kst=datetime(2026, 12, 14, 15, 30, 0, tzinfo=ad.KST),
         open_browser=False,
+        strategy_dirs={
+            "daily_rebound_3m_scanner": tmp_path / "no_rebound",
+            "weekly_box_master": tmp_path / "no_weekly",
+            "geobukseon_line": tmp_path / "no_geobuk",
+        },
+        synced_ledgers_dir=tmp_path / "empty_ledgers",
     )
 
     assert res["account_summary"]["total_equity_krw"] == 50_000_000
@@ -1660,6 +1666,225 @@ def test_dashboard_strategy_limits_fallback_no_file_not_found(tmp_path: Path) ->
     assert limits["strategies"]["weekly_box_master"]["strategy_budget"] == 10_000_000
     assert limits["strategies"]["geobukseon_line"]["strategy_budget"] == 10_000_000
     assert src != ""
+
+
+def test_sync_github_ledgers_skips_in_pytest_and_github_actions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pytest 및 GITHUB_ACTIONS=true 환경에서는 외부 다운로드를 건너뛰어야 한다."""
+    called = False
+
+    class _FailSession:
+        def get(self, *args: Any, **kwargs: Any) -> Any:
+            nonlocal called
+            called = True
+            raise AssertionError("Should not perform HTTP request when skipped")
+
+    res_pytest = ad.sync_github_ledgers(ledgers_dir=tmp_path, session=_FailSession())
+    assert res_pytest["skipped"] is True
+    assert called is False
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert ad._should_skip_github_ledger_sync() is True
+
+
+def test_sync_github_ledgers_downloads_atomically_and_fallbacks_on_404_or_error(
+    tmp_path: Path,
+) -> None:
+    """강제 동기화 시 ?t= 쿼리/5초 타임아웃 적용, 원자적 저장, 404/네트워크 오류 시 기존 파일 보존 검증."""
+    # 기존 로컬 파일 준비 (404/네트워크 오류 시 유지되어야 함)
+    existing_weekly = tmp_path / "weekly_box_master.csv"
+    existing_weekly.write_text("date,time,strategy_id,strategy_name,ord_no,code,name,side,qty,price\n", encoding="utf-8-sig")
+    existing_rebound = tmp_path / "daily_rebound_3m_scanner.csv"
+    existing_rebound.write_text("LOCAL_KEEP\n", encoding="utf-8-sig")
+
+    seen_calls: list[tuple[str, float]] = []
+
+    class _MockResp:
+        def __init__(self, status_code: int, content: bytes = b"") -> None:
+            self.status_code = status_code
+            self.content = content
+
+    class _MockSession:
+        def get(self, url: str, *, timeout: float, headers: dict[str, str] | None = None) -> Any:
+            seen_calls.append((url, timeout))
+            if "geobukseon_line.csv" in url:
+                csv_body = (
+                    "date,time,strategy_id,strategy_name,ord_no,code,name,side,qty,price\n"
+                    "2026-12-18,09:41:46,geobukseon_line,거북선 라인,0063651,115440,우리넷,BUY,117,12765\n"
+                ).encode("utf-8-sig")
+                return _MockResp(200, csv_body)
+            if "weekly_box_master.csv" in url:
+                return _MockResp(404, b"404: Not Found")
+            raise ad.requests.ConnectionError("network down")
+
+    res = ad.sync_github_ledgers(
+        ledgers_dir=tmp_path,
+        session=_MockSession(),
+        force=True,
+    )
+    assert res["skipped"] is False
+    assert res["files"]["geobukseon_line.csv"] == "synced"
+    assert res["files"]["weekly_box_master.csv"] == "fallback_http_404"
+    assert res["files"]["daily_rebound_3m_scanner.csv"].startswith("fallback_error:")
+
+    assert len(seen_calls) == 3
+    for url, timeout in seen_calls:
+        assert url.startswith(ad.GITHUB_RAW_LEDGERS_BASE_URL)
+        assert "?t=" in url
+        assert timeout == 5.0
+
+    # geobukseon_line.csv는 정상 저장, 기존 2개 파일은 손상 없이 유지, 임시 파일 미잔존
+    assert (tmp_path / "geobukseon_line.csv").exists()
+    assert "우리넷" in (tmp_path / "geobukseon_line.csv").read_text(encoding="utf-8-sig")
+    assert existing_weekly.read_text(encoding="utf-8-sig").startswith("date,time,")
+    assert existing_rebound.read_text(encoding="utf-8-sig") == "LOCAL_KEEP\n"
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_collect_strategy_ledgers_reconciles_synced_csv_over_stale_empty_positions_json(
+    tmp_path: Path,
+) -> None:
+    """로컬 geobukseon_positions.json이 비어 있는 구버전이어도 synced ledgers/geobukseon_line.csv로 보유 종목 귀속."""
+    d_geobuk = tmp_path / "geobukseon_line"
+    (d_geobuk / "logs").mkdir(parents=True)
+    (d_geobuk / "logs" / "geobukseon_positions.json").write_text(
+        '{"strategy_id": "geobukseon_line_v1", "updated_at": "2026-12-17T18:40:00", "positions": []}',
+        encoding="utf-8",
+    )
+    synced_dir = tmp_path / "ledgers"
+    synced_dir.mkdir(parents=True)
+    (synced_dir / "geobukseon_line.csv").write_text(
+        "date,time,strategy_id,strategy_name,ord_no,code,name,side,qty,price\n"
+        "2026-12-18,09:41:46,geobukseon_line,거북선 라인,0063651,115440,우리넷,BUY,117,12765\n"
+        "2026-12-18,09:52:27,geobukseon_line,거북선 라인,0072523,115440,우리넷,SELL,58,14070\n",
+        encoding="utf-8-sig",
+    )
+
+    holdings = [
+        {
+            "ticker": "115440",
+            "name": "우리넷",
+            "qty": 59,
+            "tradable_qty": 59,
+            "avg_price": 12764.0,
+            "current_price": 13880.0,
+            "purchase_amount_krw": 753_047,
+            "eval_amount_krw": 818_920,
+            "unrealized_pnl_krw": 58_746,
+            "unrealized_pnl_pct": 7.80,
+            "weight_pct": 1.63,
+        }
+    ]
+    ov = ad.collect_strategy_ledgers(
+        as_of_date="2026-12-19",
+        account_holdings=holdings,
+        strategy_dirs={
+            "daily_rebound_3m_scanner": tmp_path / "no_rebound",
+            "weekly_box_master": tmp_path / "no_weekly",
+            "geobukseon_line": d_geobuk,
+        },
+        synced_ledgers_dir=synced_dir,
+    )
+    assert ov["ticker_to_strategy_keys"]["115440"] == ["geobukseon_line"]
+    assert ov["ticker_to_strategies"]["115440"] == [("거북선 라인", "pill-strat-geobuk")]
+    geobuk_row = next(s for s in ov["strategies"] if s["key"] == "geobukseon_line")
+    assert geobuk_row["open_positions_count"] == 1
+    assert geobuk_row["open_names"] == ["우리넷(59주)"]
+
+
+def test_github_actions_weekly_box_master_header_only_ledger_shows_connected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GitHub Actions(모바일) 환경에서 로컬 positions.json 없이 헤더만 있는 weekly_box_master.csv도 '연결됨' 표시."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
+    synced_dir = tmp_path / "ledgers"
+    synced_dir.mkdir(parents=True)
+    header_only = "date,time,strategy_id,strategy_name,ord_no,code,name,side,qty,price\r\n"
+    (synced_dir / "weekly_box_master.csv").write_text(header_only, encoding="utf-8-sig")
+    (synced_dir / "daily_rebound_3m_scanner.csv").write_text(header_only, encoding="utf-8-sig")
+    (synced_dir / "geobukseon_line.csv").write_text(
+        header_only
+        + "2026-12-18,09:41:46,geobukseon_line,거북선 라인,0063651,115440,우리넷,BUY,117,12765\r\n",
+        encoding="utf-8-sig",
+    )
+
+    ov = ad.collect_strategy_ledgers(
+        as_of_date="2026-12-20",
+        account_holdings=[],
+        strategy_dirs={
+            "daily_rebound_3m_scanner": tmp_path / "no_rebound",
+            "weekly_box_master": tmp_path / "no_weekly",
+            "geobukseon_line": tmp_path / "no_geobuk",
+        },
+        synced_ledgers_dir=synced_dir,
+    )
+    by_key = {s["key"]: s for s in ov["strategies"]}
+    assert by_key["weekly_box_master"]["connected"] is True
+    assert by_key["weekly_box_master"]["today_buys"] == 0
+    assert by_key["weekly_box_master"]["today_sells"] == 0
+    assert by_key["weekly_box_master"]["updated_at"] == "원장동기화"
+    assert by_key["daily_rebound_3m_scanner"]["connected"] is True
+    assert by_key["geobukseon_line"]["connected"] is True
+
+    html = ad.render_dashboard_html(
+        account_summary={
+            "account_no_masked": "8123****",
+            "total_equity_krw": 50_000_000,
+            "cash_krw": 50_000_000,
+            "total_purchase_krw": 0,
+            "total_eval_krw": 0,
+            "total_unrealized_pnl_krw": 0,
+            "total_unrealized_pnl_pct": 0.0,
+            "holdings": [],
+        },
+        today_executions=[],
+        equity_history=[],
+        all_executions_history=[],
+        chart_data_uri="",
+        as_of_date="2026-12-20",
+        generated_at_kst="2026-12-20 15:35:00 KST",
+        strategy_overview=ov,
+    )
+    weekly_idx = html.index("weekly_box_master")
+    weekly_row_slice = html[weekly_idx : weekly_idx + 350]
+    assert "<span class='pill-ok'>연결됨</span>" in weekly_row_slice
+    assert "로컬미연결" not in weekly_row_slice
+
+
+def test_github_actions_missing_or_corrupted_synced_ledger_shows_disconnected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """표준 원장 CSV가 없거나 0바이트/헤더 손상 상태일 때는 미연결 경고를 유지해야 한다."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
+    synced_dir = tmp_path / "ledgers"
+    synced_dir.mkdir(parents=True)
+    # daily_rebound_3m_scanner.csv -> 0바이트 빈 파일
+    (synced_dir / "daily_rebound_3m_scanner.csv").write_bytes(b"")
+    # weekly_box_master.csv -> 손상된 헤더 (10컬럼 표준 헤더 누락)
+    (synced_dir / "weekly_box_master.csv").write_text("bad_col1,bad_col2\n1,2\n", encoding="utf-8-sig")
+    # geobukseon_line.csv -> 파일 미존재
+
+    ov = ad.collect_strategy_ledgers(
+        as_of_date="2026-12-20",
+        account_holdings=[],
+        strategy_dirs={
+            "daily_rebound_3m_scanner": tmp_path / "no_rebound",
+            "weekly_box_master": tmp_path / "no_weekly",
+            "geobukseon_line": tmp_path / "no_geobuk",
+        },
+        synced_ledgers_dir=synced_dir,
+    )
+    by_key = {s["key"]: s for s in ov["strategies"]}
+    assert by_key["daily_rebound_3m_scanner"]["connected"] is False
+    assert by_key["weekly_box_master"]["connected"] is False
+    assert by_key["geobukseon_line"]["connected"] is False
+
+
 
 
 

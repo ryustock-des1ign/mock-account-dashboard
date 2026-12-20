@@ -212,6 +212,15 @@ EXECUTIONS_COLUMNS: list[str] = [
 ]
 
 DEFAULT_RECENT_TRADING_DAYS: int = 10
+GITHUB_RAW_LEDGERS_BASE_URL: str = (
+    "https://raw.githubusercontent.com/ryustock-des1ign/mock-account-dashboard/main/ledgers/"
+)
+GITHUB_SYNC_LEDGER_FILES: tuple[str, ...] = (
+    "geobukseon_line.csv",
+    "daily_rebound_3m_scanner.csv",
+    "weekly_box_master.csv",
+)
+GITHUB_SYNC_TIMEOUT_SEC: float = 5.0
 UNAUTHORIZED_STRATEGY_KEY: str = "unauthorized"
 UNAUTHORIZED_STRATEGY_LABEL: str = "[경고] 비인가 수동매매 감지"
 UNAUTHORIZED_STRATEGY_SHORT_LABEL: str = "비인가 수동매매"
@@ -1727,6 +1736,60 @@ def _parse_time_to_seconds(raw: Any) -> int | None:
     return None
 
 
+STANDARD_LEDGER_COLUMNS: tuple[str, ...] = (
+    "date",
+    "time",
+    "strategy_id",
+    "strategy_name",
+    "ord_no",
+    "code",
+    "name",
+    "side",
+    "qty",
+    "price",
+)
+
+
+def _is_valid_standard_ledger_csv(csv_path: Path) -> bool:
+    """Validate that a canonical 10-column standard ledger CSV exists and is intact.
+
+    Returns True even when the file has only the 10-column header (0 trade rows).
+    Returns False if the file is missing, empty, unreadable, HTML, or missing required columns.
+    """
+    try:
+        if not csv_path.exists() or not csv_path.is_file():
+            return False
+        if csv_path.stat().st_size <= 0:
+            return False
+        raw_bytes = csv_path.read_bytes()
+        if b"\x00" in raw_bytes or not raw_bytes.strip():
+            return False
+        decoded = raw_bytes.decode("utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return False
+
+    head_lower = decoded.lstrip()[:32].lower()
+    if head_lower.startswith("<!doctype") or head_lower.startswith("<html"):
+        return False
+
+    try:
+        reader = csv.reader(io.StringIO(decoded))
+        header_row = next(reader, None)
+        if not header_row:
+            return False
+        normalized_cols = {str(col or "").strip() for col in header_row}
+        if not set(STANDARD_LEDGER_COLUMNS).issubset(normalized_cols):
+            return False
+        for row in reader:
+            if not row or not any(str(cell or "").strip() for cell in row):
+                continue
+            if len(row) < len(STANDARD_LEDGER_COLUMNS):
+                return False
+    except csv.Error:
+        return False
+    return True
+
+
 def _parse_standard_ledger_csv(
     csv_path: Path,
     *,
@@ -1998,6 +2061,107 @@ def _dedup_strategy_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]
     return list(by_key.values()) + blocked_rows
 
 
+def _should_skip_github_ledger_sync() -> bool:
+    """GitHub Actions 환경 또는 pytest 실행 시 외부 GitHub 원장 다운로드를 건너뛴다."""
+    if os.getenv("GITHUB_ACTIONS", "").strip().lower() == "true":
+        return True
+    if os.getenv("PYTEST_CURRENT_TEST") is not None or "pytest" in sys.modules:
+        return True
+    return False
+
+
+def sync_github_ledgers(
+    *,
+    ledgers_dir: Path | str | None = None,
+    base_url: str = GITHUB_RAW_LEDGERS_BASE_URL,
+    filenames: Sequence[str] = GITHUB_SYNC_LEDGER_FILES,
+    timeout_sec: float = GITHUB_SYNC_TIMEOUT_SEC,
+    session: Any | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """
+    로컬 PC 실행 시 GCP VM이 GitHub에 푸시한 최신 전략 원장(ledgers/*.csv)을 자동 동기화한다.
+    - GitHub Actions(GITHUB_ACTIONS=true) 및 pytest 실행 시에는 외부 다운로드를 건너뛴다.
+    - 캐시 방지를 위해 URL 뒤에 타임스탬프 쿼리(?t=...)를 붙이고 타임아웃 5초를 적용한다.
+    - 임시 파일에 저장 후 os.replace로 원자적 교체하여 파일 손상을 방지한다.
+    - 네트워크 오류·404·비정상 응답 발생 시 예외를 전파하지 않고 기존 로컬 파일로 안전하게 fallback한다.
+    """
+    target_dir = Path(ledgers_dir) if ledgers_dir is not None else LEDGERS_DIR
+    if not force and _should_skip_github_ledger_sync():
+        return {
+            "skipped": True,
+            "reason": "github_actions_or_pytest",
+            "ledgers_dir": str(target_dir),
+            "files": {},
+        }
+
+    base = str(base_url or GITHUB_RAW_LEDGERS_BASE_URL).rstrip("/") + "/"
+    results: dict[str, str] = {}
+    http = session if session is not None else requests
+
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {
+            "skipped": False,
+            "error": str(exc),
+            "ledgers_dir": str(target_dir),
+            "files": results,
+        }
+
+    for fname in filenames:
+        clean_name = Path(str(fname)).name
+        dest_path = target_dir / clean_name
+        ts = int(time.time() * 1000)
+        url = f"{base}{clean_name}?t={ts}"
+        tmp_path: Path | None = None
+        try:
+            resp = http.get(
+                url,
+                timeout=float(timeout_sec),
+                headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+            )
+            status_code = int(getattr(resp, "status_code", 0) or 0)
+            if status_code != 200:
+                results[clean_name] = f"fallback_http_{status_code}"
+                continue
+
+            raw_bytes = bytes(getattr(resp, "content", b"") or b"")
+            if not raw_bytes.strip():
+                results[clean_name] = "fallback_empty"
+                continue
+
+            try:
+                decoded = raw_bytes.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                results[clean_name] = "fallback_decode_error"
+                continue
+
+            head_lower = decoded.lstrip()[:32].lower()
+            if head_lower.startswith("<!doctype") or head_lower.startswith("<html"):
+                results[clean_name] = "fallback_invalid_html"
+                continue
+
+            tmp_path = target_dir / f".{clean_name}.{os.getpid()}.{time.time_ns()}.tmp"
+            tmp_path.write_bytes(raw_bytes)
+            os.replace(tmp_path, dest_path)
+            tmp_path = None
+            results[clean_name] = "synced"
+        except Exception as exc:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            results[clean_name] = f"fallback_error:{type(exc).__name__}"
+
+    return {
+        "skipped": False,
+        "ledgers_dir": str(target_dir),
+        "files": results,
+    }
+
+
 def collect_strategy_ledgers(
     *,
     as_of_date: str,
@@ -2005,6 +2169,7 @@ def collect_strategy_ledgers(
     strategy_dirs: dict[str, Path | str] | None = None,
     synced_ledgers_dir: Path | str | None = None,
     max_recent_trades: int = 30,
+    sync_remote: bool = True,
 ) -> dict[str, Any]:
     """Read-only aggregation across daily_rebound_3m_scanner, weekly_box_master, and geobukseon_line.
 
@@ -2019,6 +2184,8 @@ def collect_strategy_ledgers(
         if h.get("ticker")
     }
     synced_dir = Path(synced_ledgers_dir) if synced_ledgers_dir is not None else LEDGERS_DIR
+    if sync_remote:
+        sync_github_ledgers(ledgers_dir=synced_dir)
 
     strategies: list[dict[str, Any]] = []
     ticker_to_strategies: dict[str, list[tuple[str, str]]] = {}
@@ -2044,28 +2211,31 @@ def collect_strategy_ledgers(
                 cand = base_dir / rel_pos
                 if cand.exists():
                     open_map, ledger_meta = _parse_positions_json(cand)
-                    has_positions_json = True
-                    break
+                    if ledger_meta:
+                        has_positions_json = True
+                        break
 
         raw_strat_rows: list[dict[str, Any]] = []
+        synced_strat_rows: list[dict[str, Any]] = []
         has_synced_ledger = False
+        has_local_ledger = False
 
         # 1) Synced standard ledger inside mock_account_dashboard/ledgers/<key>.csv
         synced_fname = str(spec.get("synced_ledger_file") or f"{key}.csv")
         synced_path = synced_dir / synced_fname
-        if synced_path.exists() and synced_path.is_file():
+        if _is_valid_standard_ledger_csv(synced_path):
             has_synced_ledger = True
-            raw_strat_rows.extend(
-                _parse_standard_ledger_csv(
-                    synced_path, strategy_key=key, strategy_label=label, badge_cls=badge_cls
-                )
+            synced_strat_rows = _parse_standard_ledger_csv(
+                synced_path, strategy_key=key, strategy_label=label, badge_cls=badge_cls
             )
+            raw_strat_rows.extend(synced_strat_rows)
 
         # 2) Local strategy directory files (standard ledger + mock_orders + optional weekly paper ledger)
         if base_dir is not None:
             std_rel = str(spec.get("standard_ledger_file") or f"logs/{key}_ledger.csv")
             std_local = base_dir / std_rel
-            if std_local.exists() and std_local.is_file():
+            if _is_valid_standard_ledger_csv(std_local):
+                has_local_ledger = True
                 raw_strat_rows.extend(
                     _parse_standard_ledger_csv(
                         std_local, strategy_key=key, strategy_label=label, badge_cls=badge_cls
@@ -2075,15 +2245,17 @@ def collect_strategy_ledgers(
             if glob_pat:
                 csv_files = sorted(base_dir.glob(glob_pat))[-20:]
                 for cf in csv_files:
-                    raw_strat_rows.extend(
-                        _parse_strategy_order_csv(
-                            cf, strategy_key=key, strategy_label=label, badge_cls=badge_cls
-                        )
+                    parsed_orders = _parse_strategy_order_csv(
+                        cf, strategy_key=key, strategy_label=label, badge_cls=badge_cls
                     )
+                    if parsed_orders or (cf.exists() and cf.stat().st_size > 0):
+                        has_local_ledger = True
+                    raw_strat_rows.extend(parsed_orders)
             extra_rel = spec.get("extra_ledger_csv")
             if extra_rel:
                 extra_p = base_dir / str(extra_rel)
-                if extra_p.exists():
+                if extra_p.exists() and extra_p.stat().st_size > 0:
+                    has_local_ledger = True
                     raw_strat_rows.extend(
                         _parse_weekly_paper_ledger_csv(
                             extra_p, strategy_key=key, strategy_label=label, badge_cls=badge_cls
@@ -2092,9 +2264,30 @@ def collect_strategy_ledgers(
 
         strat_rows = _dedup_strategy_rows(raw_strat_rows)
 
-        # If positions.json is unavailable (e.g. GitHub Actions with synced ledger), derive open positions from ledger
+        # If positions.json is unavailable (e.g. GitHub Actions with synced ledger), derive open positions from ledger.
+        # When both a stale local positions.json and a populated GitHub synced ledger exist, reconcile open positions
+        # from the synced ledger so GCP VM trades are always reflected locally.
         if not has_positions_json and strat_rows:
             open_map = _derive_open_positions_from_trades(strat_rows)
+        elif has_synced_ledger and synced_strat_rows:
+            derived_open = _derive_open_positions_from_trades(strat_rows)
+            synced_buy_tickers = {
+                _normalize_ticker(r.get("ticker"))
+                for r in synced_strat_rows
+                if not r.get("is_blocked") and r.get("side") == "BUY" and r.get("ticker")
+            }
+            for tk_d, pos_d in derived_open.items():
+                if tk_d not in open_map:
+                    open_map[tk_d] = pos_d
+                elif tk_d in synced_buy_tickers:
+                    merged_pos = dict(open_map[tk_d])
+                    merged_pos["qty"] = pos_d["qty"]
+                    if pos_d.get("entry_price"):
+                        merged_pos["entry_price"] = pos_d["entry_price"]
+                    open_map[tk_d] = merged_pos
+            for tk_o in list(open_map.keys()):
+                if tk_o in synced_buy_tickers and tk_o not in derived_open:
+                    open_map.pop(tk_o, None)
 
         strategy_open_positions[key] = dict(open_map)
 
@@ -2176,6 +2369,15 @@ def collect_strategy_ledgers(
             or ledger_meta.get("updated_at")
             or ("원장동기화" if has_synced_ledger else "")
         ).strip()
+        if has_synced_ledger and synced_strat_rows:
+            latest_synced_dt = max(
+                f"{r['date']} {r.get('exec_time') or ''}".strip()
+                for r in synced_strat_rows
+            )
+            if not updated_at or (
+                len(updated_at) >= 10 and latest_synced_dt[:10] > updated_at[:10]
+            ):
+                updated_at = f"원장동기화 ({latest_synced_dt})"
 
         report_name = ""
         rep_fmt = spec.get("daily_report_fmt")
@@ -2187,13 +2389,15 @@ def collect_strategy_ledgers(
         total_pnl_i = int(round(today_realized_krw + unrealized_krw))
         return_pct = round((total_pnl_i / alloc_cap) * 100.0, 2) if alloc_cap > 0 else 0.0
 
+        is_connected = has_synced_ledger or has_positions_json or has_local_ledger
+
         strategies.append(
             {
                 "key": key,
                 "label": label,
                 "badge_cls": badge_cls,
-                "connected": (base_dir is not None) or has_synced_ledger,
-                "base_dir": str(base_dir) if base_dir is not None else (str(synced_path) if has_synced_ledger else ""),
+                "connected": is_connected,
+                "base_dir": str(base_dir) if (base_dir is not None and (has_positions_json or has_local_ledger)) else (str(synced_path) if has_synced_ledger else ""),
                 "allocated_capital_krw": alloc_cap,
                 "open_positions_count": len(open_map),
                 "open_names": [f"{p['name']}({p['qty']}주)" for p in open_map.values()],
