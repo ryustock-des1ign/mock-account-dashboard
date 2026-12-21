@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0",
   "total_capital_krw": 50000000,
-  "active_strategies_budget_krw": 40000000,
-  "reserve_slot_budget_krw": 10000000,
+  "active_strategies_budget_krw": 50000000,
+  "reserve_slot_budget_krw": 0,
   "fee_buffer_ratio": 0.995,
   "timezone": "Asia/Seoul",
   "strategies": {
@@ -42,6 +42,15 @@
       "strategy_budget": 10000000,
       "max_positions": 3,
       "per_stock_limit": 3300000,
+      "intraday_only": false,
+      "fee_buffer_ratio": 0.995
+    },
+    "daily_7signal_b2": {
+      "strategy_id": "daily_7signal_b2",
+      "strategy_name": "7시그널 B2",
+      "strategy_budget": 10000000,
+      "max_positions": 5,
+      "per_stock_limit": 2000000,
       "intraday_only": false,
       "fee_buffer_ratio": 0.995
     },

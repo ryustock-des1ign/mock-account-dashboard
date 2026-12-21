@@ -734,8 +734,9 @@ def test_three_strategy_unified_aggregation_and_html_rendering(tmp_path: Path) -
 
     assert "거북선 라인" in html_doc
     assert "히든종목 순환매" in html_doc
+    assert "7시그널 B2" in html_doc
     assert "10,000,000원" in html_doc
-    assert "40,000,000원" in html_doc
+    assert "50,000,000원" in html_doc
     assert "신규 전략 예비 슬롯" in html_doc
     assert "원익홀딩스" in html_doc
     assert "성호전자" in html_doc
@@ -1392,8 +1393,8 @@ def test_two_tier_matching_unified_summary_and_unauthorized_separation(tmp_path:
     assert 'id="section-unified-summary"' not in html_out
     assert "[경고] 비인가 수동매매 감지" in html_out
     assert "10,000,000원" in html_out
-    assert "40,000,000원" in html_out
-    assert "4개 전략 합계·수익률 집계 제외" in html_out
+    assert "50,000,000원" in html_out
+    assert "5개 전략 합계·수익률 집계 제외" in html_out
 
     # 1번 표(현재 보유) vs 2번 표(매매완료) 중복 없음 검증
     s1 = html_out[html_out.index('id="section-holdings"'):html_out.index('id="section-recent-10d"')]
@@ -1721,7 +1722,11 @@ def test_sync_github_ledgers_downloads_atomically_and_fallbacks_on_404_or_error(
                     "2026-12-18,09:41:46,geobukseon_line,거북선 라인,0063651,115440,우리넷,BUY,117,12765\n"
                 ).encode("utf-8-sig")
                 return _MockResp(200, csv_body)
-            if "weekly_box_master.csv" in url or "hidden_stock_rotation_v2_c085.csv" in url:
+            if (
+                "weekly_box_master.csv" in url
+                or "hidden_stock_rotation_v2_c085.csv" in url
+                or "daily_7signal_b2.csv" in url
+            ):
                 return _MockResp(404, b"404: Not Found")
             raise ad.requests.ConnectionError("network down")
 
@@ -1734,9 +1739,10 @@ def test_sync_github_ledgers_downloads_atomically_and_fallbacks_on_404_or_error(
     assert res["files"]["geobukseon_line.csv"] == "synced"
     assert res["files"]["weekly_box_master.csv"] == "fallback_http_404"
     assert res["files"]["hidden_stock_rotation_v2_c085.csv"] == "fallback_http_404"
+    assert res["files"]["daily_7signal_b2.csv"] == "fallback_http_404"
     assert res["files"]["daily_rebound_3m_scanner.csv"].startswith("fallback_error:")
 
-    assert len(seen_calls) == 4
+    assert len(seen_calls) == 5
     for url, timeout in seen_calls:
         assert url.startswith(ad.GITHUB_RAW_LEDGERS_BASE_URL)
         assert "?t=" in url
@@ -2013,6 +2019,206 @@ def test_mobile_cache_meta_freshness_badges_and_scrollable_tables(tmp_path: Path
     assert "<div class='table-wrap desktop-only'" not in html_out
     assert "<div class='table-wrap' id='holdings-table-wrap'><table id='holdings-table'>" in html_out
     assert "<div class='table-wrap' id='trades-10d-table-wrap'><table id='trades-10d-table'>" in html_out
+
+
+# =============================================================================
+# 8. 7시그널 B2 (daily_7signal_b2) 전략 연동 · 매수/청산 기준 요약 · 원장/보유 분리 검증
+# =============================================================================
+def test_daily_7signal_b2_strategy_limits_and_registry(tmp_path: Path) -> None:
+    """daily_7signal_b2(7시그널 B2) 등록·배정금(1,000만)·슬롯(5)·종목한도(200만)·원장 동기화 목록 검증."""
+    limits, _ = ad.load_dashboard_strategy_limits(limits_path=ad.PROJECT_ROOT / "strategy_limits.json")
+    s7 = limits["strategies"]["daily_7signal_b2"]
+    assert s7["strategy_name"] == "7시그널 B2"
+    assert s7["strategy_budget"] == 10_000_000
+    assert s7["max_positions"] == 5
+    assert s7["per_stock_limit"] == 2_000_000
+    assert s7["fee_buffer_ratio"] == pytest.approx(0.995)
+
+    # Fallback default (when file does not exist) also contains daily_7signal_b2
+    fb_limits, _ = ad.load_dashboard_strategy_limits(limits_path=tmp_path / "missing.json")
+    assert fb_limits["strategies"]["daily_7signal_b2"]["strategy_budget"] == 10_000_000
+    assert fb_limits["strategies"]["daily_7signal_b2"]["max_positions"] == 5
+    assert fb_limits["strategies"]["daily_7signal_b2"]["per_stock_limit"] == 2_000_000
+
+    spec = next(s for s in ad.STRATEGY_REGISTRY if s["key"] == "daily_7signal_b2")
+    assert spec["label"] == "7시그널 B2"
+    assert spec["default_capital_krw"] == 10_000_000
+    assert spec["synced_ledger_file"] == "daily_7signal_b2.csv"
+    assert "Trend-D -15%" in spec["default_condition"]
+    assert "daily_7signal_b2.csv" in ad.GITHUB_SYNC_LEDGER_FILES
+
+
+def test_daily_7signal_b2_positions_ledger_buy_exit_summary_and_isolation(tmp_path: Path) -> None:
+    """7시그널 B2 보유종목(TP1 완료·본절·고점-15% 트레일링), 10일 매매완료, 매수/청산 기준 요약, 비인가 분리 검증."""
+    import json
+
+    as_of = "2026-12-21"
+    d_7sig = tmp_path / "daily_7signal_ensemble"
+    (d_7sig / "state").mkdir(parents=True)
+    (d_7sig / "logs").mkdir(parents=True)
+    (d_7sig / "reports").mkdir(parents=True)
+
+    (d_7sig / "state" / "positions_state.json").write_text(
+        json.dumps(
+            {
+                "strategy_id": "daily_7signal_b2",
+                "strategy_name": "7시그널 B2",
+                "updated_at_kst": "2026-12-21 15:15:10 KST",
+                "positions": {
+                    "073490": {
+                        "code": "073490",
+                        "ticker": "073490",
+                        "name": "LIG아큐버",
+                        "status": "OPEN",
+                        "qty": 100,
+                        "remaining_qty": 100,
+                        "buy_price": 10000.0,
+                        "entry_price": 10000.0,
+                        "entry_date": "2026-12-10",
+                        "tp1_done": True,
+                        "tp1_filled": True,
+                        "tp1_price": 13000.0,
+                        "peak_price": 14000.0,
+                        "breakeven_locked": True,
+                        "breakeven_price": 10000.0,
+                        "peak_trail_active": True,
+                        "peak_trailing_stop_price": 11900.0,
+                        "active_stop_price": 11900.0,
+                        "condition_name": "Preset B2 6중첩 [🔥파동] [6중첩+ 지수면제] Trend-D -15%",
+                    }
+                },
+                "daily_realized_pnl_krw": {"2026-12-21": 180000.0},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (d_7sig / "reports" / "daily_7signal_trader_20261221.md").write_text("# report\n", encoding="utf-8")
+
+    synced_dir = tmp_path / "ledgers"
+    synced_dir.mkdir(parents=True)
+    (synced_dir / "daily_7signal_b2.csv").write_text(
+        "date,time,strategy_id,strategy_name,ord_no,code,name,side,qty,price\n"
+        # 보유 중 종목 (1차 매수 200주 -> +30% 100주 분할익절 -> 100주 잔여 보유)
+        "2026-12-10,15:15:02,daily_7signal_b2,7시그널 B2,0071001,073490,LIG아큐버,BUY,200,10000\n"
+        "2026-12-18,10:15:05,daily_7signal_b2,7시그널 B2,0071002,073490,LIG아큐버,SELL,100,13000\n"
+        # 전량 청산 종목 (2번 표 매매완료 대상)
+        "2026-12-15,15:15:04,daily_7signal_b2,7시그널 B2,0072001,006910,보성파워텍,BUY,200,10000\n"
+        "2026-12-21,15:15:06,daily_7signal_b2,7시그널 B2,0072002,006910,보성파워텍,SELL,200,10900\n",
+        encoding="utf-8-sig",
+    )
+
+    holdings = [
+        {
+            "ticker": "073490",
+            "name": "LIG아큐버",
+            "qty": 100,
+            "tradable_qty": 100,
+            "avg_price": 10000.0,
+            "current_price": 13500.0,
+            "purchase_amount_krw": 1_000_000,
+            "eval_amount_krw": 1_350_000,
+            "unrealized_pnl_krw": 350_000,
+            "unrealized_pnl_pct": 35.0,
+            "weight_pct": 2.7,
+        },
+        # 비인가 수동매매 보유 종목
+        {
+            "ticker": "035720",
+            "name": "카카오",
+            "qty": 10,
+            "tradable_qty": 10,
+            "avg_price": 50_000.0,
+            "current_price": 49_000.0,
+            "purchase_amount_krw": 500_000,
+            "eval_amount_krw": 490_000,
+            "unrealized_pnl_krw": -10_000,
+            "unrealized_pnl_pct": -2.0,
+            "weight_pct": 0.98,
+        },
+    ]
+    api_execs = [
+        {"date": "2026-12-15", "exec_time": "15:15:04", "ord_no": "0072001", "ticker": "006910", "name": "보성파워텍", "side": "BUY", "cntr_qty": 200, "exec_price": 10000.0, "exec_amount_krw": 2_000_000, "status": "체결", "is_filled": True},
+        {"date": "2026-12-21", "exec_time": "15:15:06", "ord_no": "0072002", "ticker": "006910", "name": "보성파워텍", "side": "SELL", "cntr_qty": 200, "exec_price": 10900.0, "exec_amount_krw": 2_180_000, "status": "체결", "is_filled": True},
+    ]
+
+    ov = ad.collect_strategy_ledgers(
+        as_of_date=as_of,
+        account_holdings=holdings,
+        strategy_dirs={
+            "daily_rebound_3m_scanner": tmp_path / "no_rebound",
+            "weekly_box_master": tmp_path / "no_weekly",
+            "geobukseon_line": tmp_path / "no_geobuk",
+            "hidden_stock_rotation_v2_c085": tmp_path / "no_hidden",
+            "daily_7signal_b2": d_7sig,
+        },
+        synced_ledgers_dir=synced_dir,
+    )
+    by_k = {s["key"]: s for s in ov["strategies"]}
+    s7_row = by_k["daily_7signal_b2"]
+    assert s7_row["connected"] is True
+    assert s7_row["label"] == "7시그널 B2"
+    assert s7_row["allocated_capital_krw"] == 10_000_000
+    assert s7_row["open_positions_count"] == 1
+    assert s7_row["unrealized_pnl_krw"] == 350_000
+    assert s7_row["today_realized_pnl_krw"] == 180_000
+    assert s7_row["daily_report_name"] == "daily_7signal_trader_20261221.md"
+    assert ov["ticker_to_strategy_keys"]["073490"] == ["daily_7signal_b2"]
+
+    r10 = ad.build_recent_10d_trades(
+        as_of_date=as_of,
+        api_executions=api_execs,
+        cached_executions=[],
+        strategy_overview=ov,
+        trading_days=10,
+    )
+    completed = ad.build_completed_10d_trades(
+        account_holdings=holdings,
+        recent_trades=r10["trades"],
+        all_executions_history=api_execs,
+        strategy_overview=ov,
+        window_start=r10["window_start"],
+        window_end=r10["window_end"],
+    )
+    assert completed["total_count"] == 1
+    assert completed["rows"][0]["ticker"] == "006910"
+    assert completed["rows"][0]["strategy_key"] == "daily_7signal_b2"
+    assert completed["rows"][0]["realized_pnl_krw"] == 180_000
+
+    html_out = ad.render_dashboard_html(
+        account_summary={
+            "account_no_masked": "8123****-01",
+            "total_equity_krw": 50_520_000,
+            "cash_krw": 48_680_000,
+            "deposit_krw": 48_680_000,
+            "d2_deposit_krw": 48_680_000,
+            "total_purchase_krw": 1_500_000,
+            "total_eval_krw": 1_840_000,
+            "total_unrealized_pnl_krw": 340_000,
+            "total_unrealized_pnl_pct": 22.67,
+            "holdings": holdings,
+            "holdings_count": 2,
+        },
+        today_executions=[e for e in api_execs if e["date"] == as_of],
+        equity_history=[],
+        all_executions_history=api_execs,
+        chart_data_uri="",
+        as_of_date=as_of,
+        generated_at_kst="2026-12-21 15:35:00 KST",
+        strategy_overview=ov,
+        recent_10d_summary=r10,
+        completed_10d_summary=completed,
+    )
+    assert "7시그널 B2" in html_out
+    assert "pill-strat-7signal" in html_out
+    assert 'id="unauthorized-warning-banner"' in html_out
+    s1 = html_out[html_out.index('id="section-holdings"') : html_out.index('id="section-recent-10d"')]
+    s2 = html_out[html_out.index('id="section-recent-10d"') : html_out.index('id="section-strategies"')]
+    assert "LIG아큐버" in s1 and "보성파워텍" not in s1
+    assert "Preset B2 6중첩" in s1
+    assert "TP1 완료" in s1 and "본절잠금" in s1 and "피크트레일 11,900" in s1
+    assert "보성파워텍" in s2 and "LIG아큐버" not in s2
+
 
 
 

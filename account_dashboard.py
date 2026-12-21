@@ -65,8 +65,8 @@ LOGS_DIR: Path = PROJECT_ROOT / "logs"
 DEFAULT_STRATEGY_LIMITS: dict[str, Any] = {
     "schema_version": "1.0",
     "total_capital_krw": 50_000_000,
-    "active_strategies_budget_krw": 40_000_000,
-    "reserve_slot_budget_krw": 10_000_000,
+    "active_strategies_budget_krw": 50_000_000,
+    "reserve_slot_budget_krw": 0,
     "fee_buffer_ratio": 0.995,
     "timezone": "Asia/Seoul",
     "strategies": {
@@ -106,6 +106,15 @@ DEFAULT_STRATEGY_LIMITS: dict[str, Any] = {
             "strategy_budget": 10_000_000,
             "max_positions": 3,
             "per_stock_limit": 3_300_000,
+            "intraday_only": False,
+            "fee_buffer_ratio": 0.995,
+        },
+        "daily_7signal_b2": {
+            "strategy_id": "daily_7signal_b2",
+            "strategy_name": "7시그널 B2",
+            "strategy_budget": 10_000_000,
+            "max_positions": 5,
+            "per_stock_limit": 2_000_000,
             "intraday_only": False,
             "fee_buffer_ratio": 0.995,
         },
@@ -230,6 +239,7 @@ GITHUB_SYNC_LEDGER_FILES: tuple[str, ...] = (
     "daily_rebound_3m_scanner.csv",
     "weekly_box_master.csv",
     "hidden_stock_rotation_v2_c085.csv",
+    "daily_7signal_b2.csv",
 )
 GITHUB_SYNC_TIMEOUT_SEC: float = 5.0
 UNAUTHORIZED_STRATEGY_KEY: str = "unauthorized"
@@ -320,6 +330,26 @@ STRATEGY_REGISTRY: tuple[dict[str, Any], ...] = (
         "dashboard_feed_file": "outputs/dashboard_feed_hidden_stock.json",
         "default_capital_krw": _strat_budget("hidden_stock_rotation_v2_c085", 10_000_000),
     },
+    {
+        "key": "daily_7signal_b2",
+        "label": "7시그널 B2",
+        "default_condition": "Preset B2 (5중첩+ · UP -12%~+3% · 10억+ · Trend-D -15%: 종가-7%/비상-12%, +30% 50%→본절·고점-15%, +20일 +5%미만)",
+        "badge_cls": "pill-strat-7signal",
+        "env_var": "DAILY_7SIGNAL_DIR",
+        "rel_candidates": ("../daily_7signal_ensemble",),
+        "position_files": (
+            "state/positions_state.json",
+            "cloud_trader/state/positions_state.json",
+            "logs/daily_7signal_b2_positions.json",
+        ),
+        "standard_ledger_file": "logs/daily_7signal_b2_ledger.csv",
+        "synced_ledger_file": "daily_7signal_b2.csv",
+        "order_log_glob": "logs/mock_orders_*.csv",
+        "extra_ledger_csv": None,
+        "daily_report_fmt": "reports/daily_7signal_trader_{ymd}.md",
+        "dashboard_feed_file": None,
+        "default_capital_krw": _strat_budget("daily_7signal_b2", 10_000_000),
+    },
 )
 
 DEFAULT_CONDITION_BY_STRATEGY_KEY: dict[str, str] = {
@@ -342,6 +372,7 @@ _TARGET_PRICE_KEYS: tuple[str, ...] = (
 _STOP_PRICE_KEYS: tuple[str, ...] = (
     "active_stop_price",
     "sl_price",
+    "close_sl_price",
     "hard_stop_price",
     "stop_price",
     "stop_loss_price",
@@ -1715,7 +1746,7 @@ def _parse_positions_json(path: Path) -> tuple[dict[str, dict[str, Any]], dict[s
             "ticker": tk,
             "name": str(item.get("name") or tk).strip(),
             "qty": qty,
-            "entry_price": float(item.get("entry_price", item.get("avg_price", 0.0)) or 0.0),
+            "entry_price": float(item.get("entry_price", item.get("buy_price", item.get("avg_price", 0.0))) or 0.0),
             "entry_date": str(item.get("entry_date") or "").strip(),
             "entry_time": str(item.get("entry_time") or "").strip(),
             "track": str(item.get("track") or item.get("strategy") or "").strip(),
@@ -1724,7 +1755,7 @@ def _parse_positions_json(path: Path) -> tuple[dict[str, dict[str, Any]], dict[s
             "stop_price": sl_px,
             "tp1_price": _extract_positive_price(item, ("tp1_price",)),
             "tp1_qty": int(round(float(item.get("tp1_qty") or 0))) if item.get("tp1_qty") is not None else None,
-            "tp1_filled": bool(item.get("tp1_filled", item.get("tp1_executed", False))),
+            "tp1_filled": bool(item.get("tp1_filled", item.get("tp1_done", item.get("tp1_executed", False)))),
             "tp2_price": _extract_positive_price(item, ("tp2_price",)),
             "tp2_qty": int(round(float(item.get("tp2_qty") or 0))) if item.get("tp2_qty") is not None else None,
             "tp2_filled": bool(item.get("tp2_filled", False)),
@@ -5359,6 +5390,11 @@ def render_dashboard_html(
     background: #ECFDF5;
     color: #047857;
     border: 1px solid #A7F3D0;
+  }}
+  .pill-strat-7signal {{
+    background: #ECFEFF;
+    color: #0E7490;
+    border: 1px solid #A5F3FC;
   }}
   .pill-strat-unauthorized {{
     background: #FEF2F2;
