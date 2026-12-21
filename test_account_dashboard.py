@@ -725,9 +725,9 @@ def test_three_strategy_unified_aggregation_and_html_rendering(tmp_path: Path) -
     assert geobuk_spec["default_capital_krw"] == 10_000_000
 
     assert "거북선 라인" in html_doc
+    assert "히든종목 순환매" in html_doc
     assert "10,000,000원" in html_doc
-    assert "30,000,000원" in html_doc
-    assert "20,000,000원" in html_doc
+    assert "40,000,000원" in html_doc
     assert "신규 전략 예비 슬롯" in html_doc
     assert "원익홀딩스" in html_doc
     assert "성호전자" in html_doc
@@ -1384,9 +1384,8 @@ def test_two_tier_matching_unified_summary_and_unauthorized_separation(tmp_path:
     assert 'id="section-unified-summary"' not in html_out
     assert "[경고] 비인가 수동매매 감지" in html_out
     assert "10,000,000원" in html_out
-    assert "30,000,000원" in html_out
-    assert "20,000,000원" in html_out
-    assert "3개 전략 합계·수익률 집계 제외" in html_out
+    assert "40,000,000원" in html_out
+    assert "4개 전략 합계·수익률 집계 제외" in html_out
 
     # 1번 표(현재 보유) vs 2번 표(매매완료) 중복 없음 검증
     s1 = html_out[html_out.index('id="section-holdings"'):html_out.index('id="section-recent-10d"')]
@@ -1714,7 +1713,7 @@ def test_sync_github_ledgers_downloads_atomically_and_fallbacks_on_404_or_error(
                     "2026-12-18,09:41:46,geobukseon_line,거북선 라인,0063651,115440,우리넷,BUY,117,12765\n"
                 ).encode("utf-8-sig")
                 return _MockResp(200, csv_body)
-            if "weekly_box_master.csv" in url:
+            if "weekly_box_master.csv" in url or "hidden_stock_rotation_v2_c085.csv" in url:
                 return _MockResp(404, b"404: Not Found")
             raise ad.requests.ConnectionError("network down")
 
@@ -1726,9 +1725,10 @@ def test_sync_github_ledgers_downloads_atomically_and_fallbacks_on_404_or_error(
     assert res["skipped"] is False
     assert res["files"]["geobukseon_line.csv"] == "synced"
     assert res["files"]["weekly_box_master.csv"] == "fallback_http_404"
+    assert res["files"]["hidden_stock_rotation_v2_c085.csv"] == "fallback_http_404"
     assert res["files"]["daily_rebound_3m_scanner.csv"].startswith("fallback_error:")
 
-    assert len(seen_calls) == 3
+    assert len(seen_calls) == 4
     for url, timeout in seen_calls:
         assert url.startswith(ad.GITHUB_RAW_LEDGERS_BASE_URL)
         assert "?t=" in url
