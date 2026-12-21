@@ -1,9 +1,17 @@
 name: Daily Kiwoom Mock Account Dashboard
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'ledgers/**'
+      - '!docs/**'
   schedule:
     # 평일 15:35 KST (= 06:35 UTC, 월~금)
     - cron: '35 6 * * 1-5'
+    # 평일 15:45 KST (= 06:45 UTC, 월~금) - 15:40 원장 푸시 누락 대비 백업
+    - cron: '45 6 * * 1-5'
   workflow_dispatch:
 
 permissions:
@@ -15,11 +23,14 @@ concurrency:
 
 jobs:
   update-dashboard:
+    if: github.event_name != 'push' || github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -118,4 +129,5 @@ jobs:
 
           TODAY_KST=$(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M KST')
           git commit -m "chore: update mock account dashboard (${TODAY_KST})"
+          git pull --rebase origin main
           git push
