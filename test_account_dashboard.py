@@ -531,8 +531,16 @@ def test_github_actions_workflow_schedule_secrets_and_safety() -> None:
     assert wf_path.exists()
 
     text = wf_path.read_text(encoding="utf-8")
-    # 평일 KST 15:35 (= UTC 06:35) 크론 및 수동 실행
+    # 평일 KST 15:35 (= UTC 06:35) 크론 · 15:45 KST 백업 크론 · 원장 푸시 자동 트리거 및 수동 실행
     assert "cron: '35 6 * * 1-5'" in text
+    assert "cron: '45 6 * * 1-5'" in text
+    assert "push:" in text
+    assert "branches:" in text
+    assert "- main" in text
+    assert "'ledgers/**'" in text
+    assert "'!docs/**'" in text
+    assert "github-actions[bot]" in text
+    assert "git pull --rebase origin main" in text
     assert "workflow_dispatch:" in text
     assert "contents: write" in text
 
@@ -1883,6 +1891,129 @@ def test_github_actions_missing_or_corrupted_synced_ledger_shows_disconnected(
     assert by_key["daily_rebound_3m_scanner"]["connected"] is False
     assert by_key["weekly_box_master"]["connected"] is False
     assert by_key["geobukseon_line"]["connected"] is False
+
+
+def test_mobile_cache_meta_freshness_badges_and_scrollable_tables(tmp_path: Path) -> None:
+    """모바일 캐시 방지 메타태그, 최종 생성 시각(HH:MM KST)/최신 원장 기준일 배지, 테이블 비숨김(overflow-x:auto) 검증."""
+    holdings = [
+        {
+            "ticker": "354320",
+            "name": "알멕",
+            "qty": 62,
+            "tradable_qty": 62,
+            "avg_price": 52719.0,
+            "current_price": 51200.0,
+            "purchase_amount_krw": 3_268_578,
+            "eval_amount_krw": 3_174_400,
+            "unrealized_pnl_krw": -94_178,
+            "unrealized_pnl_pct": -2.88,
+            "weight_pct": 6.36,
+        }
+    ]
+    execs = [
+        {
+            "date": "2026-12-21",
+            "exec_time": "09:25:08",
+            "ord_no": "0050695",
+            "ticker": "203650",
+            "name": "드림시큐리티",
+            "side": "BUY",
+            "qty": 734,
+            "exec_price": 4478.0,
+            "exec_amount_krw": 3_286_852,
+            "status": "체결",
+        },
+        {
+            "date": "2026-12-21",
+            "exec_time": "09:50:53",
+            "ord_no": "0076736",
+            "ticker": "203650",
+            "name": "드림시큐리티",
+            "side": "SELL",
+            "qty": 734,
+            "exec_price": 4253.0,
+            "exec_amount_krw": 3_121_702,
+            "status": "체결",
+        },
+    ]
+    synced_dir = tmp_path / "ledgers"
+    synced_dir.mkdir(parents=True)
+    (synced_dir / "geobukseon_line.csv").write_text(
+        "date,time,strategy_id,strategy_name,ord_no,code,name,side,qty,price\n"
+        "2026-12-21,09:25:07,geobukseon_line,거북선 라인,0050695,203650,드림시큐리티,BUY,734,4470\n"
+        "2026-12-21,09:50:52,geobukseon_line,거북선 라인,0076736,203650,드림시큐리티,SELL,734,4255\n",
+        encoding="utf-8-sig",
+    )
+    ov = ad.collect_strategy_ledgers(
+        as_of_date="2026-12-22",
+        account_holdings=holdings,
+        strategy_dirs={
+            "daily_rebound_3m_scanner": tmp_path / "no_rebound",
+            "weekly_box_master": tmp_path / "no_weekly",
+            "geobukseon_line": tmp_path / "no_geobuk",
+            "hidden_stock_rotation_v2_c085": tmp_path / "no_hidden",
+        },
+        synced_ledgers_dir=synced_dir,
+    )
+    html_out = ad.render_dashboard_html(
+        account_summary={
+            "account_no_masked": "8123****-01",
+            "total_equity_krw": 49_896_431,
+            "cash_krw": 45_840_578,
+            "deposit_krw": 50_000_000,
+            "d2_deposit_krw": 45_840_578,
+            "total_purchase_krw": 3_268_578,
+            "total_eval_krw": 3_174_400,
+            "total_unrealized_pnl_krw": -94_178,
+            "total_unrealized_pnl_pct": -2.88,
+            "holdings": holdings,
+            "holdings_count": 1,
+        },
+        today_executions=[],
+        equity_history=[
+            {
+                "date": "2026-12-22",
+                "total_equity_krw": 49_896_431,
+                "cash_krw": 45_840_578,
+                "total_purchase_krw": 3_268_578,
+                "total_unrealized_pnl_krw": -94_178,
+                "daily_change_krw": 0,
+                "daily_change_pct": 0.0,
+                "initial_capital_krw": 50_000_000,
+                "cum_return_pct": -0.21,
+                "holdings_count": 1,
+            }
+        ],
+        all_executions_history=execs,
+        chart_data_uri="",
+        as_of_date="2026-12-22",
+        generated_at_kst="2026-12-22 15:45:12 KST",
+        strategy_overview=ov,
+    )
+
+    # 1) <head> 내 모바일 브라우저 캐시 방지 메타태그 3종 검증
+    head_html = html_out[: html_out.index("</head>")]
+    assert '<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">' in head_html
+    assert '<meta http-equiv="Pragma" content="no-cache">' in head_html
+    assert '<meta http-equiv="Expires" content="0">' in head_html
+
+    # 2) 상단 최종 생성 시각(YYYY-MM-DD HH:MM KST) & 최신 원장 기준일 배지 검증
+    assert 'id="badge-generated-at"' in html_out
+    assert "최종 생성 시각: 2026-12-22 15:45 KST" in html_out
+    assert 'id="badge-latest-ledger-date"' in html_out
+    # 2026-12-22에는 원장 체결이 없고 최신 원장 거래는 2026-12-21 -> 최신 원장 기준일 정확 표시
+    assert "최신 원장 기준일: 2026-12-21" in html_out
+
+    # 3) 모바일 @media CSS에서 보유종목/매매기록 테이블 display:none 숨김 제거 및 overflow-x: auto 보장 검증
+    media_idx = html_out.index("@media (max-width: 768px)")
+    style_end = html_out.index("</style>")
+    media_css = html_out[media_idx:style_end]
+    assert ".desktop-only { display: none; }" not in media_css
+    assert "overflow-x: auto;" in media_css
+    assert "<div class='table-wrap desktop-only'" not in html_out
+    assert "<div class='table-wrap' id='holdings-table-wrap'><table id='holdings-table'>" in html_out
+    assert "<div class='table-wrap' id='trades-10d-table-wrap'><table id='trades-10d-table'>" in html_out
+
 
 
 

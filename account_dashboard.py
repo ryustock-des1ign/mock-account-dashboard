@@ -28,6 +28,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 import time
@@ -4107,6 +4108,62 @@ def _fmt_price(val: float) -> str:
     return f"{val:,.1f}원"
 
 
+_ISO_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+_KST_MINUTE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})")
+
+
+def _format_kst_minute(ts: str) -> str:
+    """타임스탬프 문자열을 모바일/상단 배지용 'YYYY-MM-DD HH:MM KST' 형식으로 정규화한다."""
+    text = str(ts or "").strip()
+    if not text:
+        return datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
+    m = _KST_MINUTE_RE.search(text)
+    if m:
+        return f"{m.group(1)} {m.group(2)} KST"
+    return text if text.endswith("KST") else f"{text} KST"
+
+
+def _resolve_latest_ledger_date(
+    *,
+    as_of_date: str,
+    strategy_overview: dict[str, Any] | None = None,
+    today_executions: Sequence[dict[str, Any]] = (),
+    recent_trades: Sequence[dict[str, Any]] = (),
+    all_executions_history: Sequence[dict[str, Any]] = (),
+    equity_history: Sequence[dict[str, Any]] = (),
+) -> str:
+    """전략 원장 및 체결 원장에서 가장 최신 기준일(YYYY-MM-DD)을 추출한다."""
+    strat_ov = strategy_overview or {}
+    ledger_dates: list[str] = []
+
+    def _collect_date(raw: Any) -> None:
+        m = _ISO_DATE_RE.search(str(raw or ""))
+        if m:
+            ledger_dates.append(m.group(1))
+
+    for row in (strat_ov.get("all_strategy_trades") or ()):
+        _collect_date(row.get("date"))
+    for st_item in (strat_ov.get("strategies") or ()):
+        _collect_date(st_item.get("updated_at"))
+    for src in (today_executions, recent_trades, all_executions_history):
+        for row in src:
+            _collect_date(row.get("date"))
+
+    if ledger_dates:
+        return max(ledger_dates)
+
+    eq_dates: list[str] = []
+    for row in equity_history:
+        m = _ISO_DATE_RE.search(str(row.get("date") or ""))
+        if m:
+            eq_dates.append(m.group(1))
+    if eq_dates:
+        return max(eq_dates)
+
+    m_asof = _ISO_DATE_RE.search(str(as_of_date or ""))
+    return m_asof.group(1) if m_asof else str(as_of_date or "-")
+
+
 def render_dashboard_html(
     *,
     account_summary: dict[str, Any],
@@ -4247,6 +4304,15 @@ def render_dashboard_html(
     )
     daily_chg_krw = int(latest_hist.get("daily_change_krw", 0)) if latest_hist else 0
     daily_chg_pct = float(latest_hist.get("daily_change_pct", 0.0)) if latest_hist else 0.0
+    generated_at_min_kst = _format_kst_minute(generated_at_kst)
+    latest_ledger_date = _resolve_latest_ledger_date(
+        as_of_date=as_of_date,
+        strategy_overview=strat_ov,
+        today_executions=today_executions,
+        recent_trades=recent_trades,
+        all_executions_history=all_executions_history,
+        equity_history=equity_history,
+    )
 
     strat_cnt_label = f"{len(strat_list) if strat_list else len(STRATEGY_REGISTRY)}개 전략"
     # 0) 비인가 수동매매 감지 상단 경고 배너
@@ -4326,7 +4392,12 @@ def render_dashboard_html(
                 "</div>"
                 "<div class='m-grid'>"
                 f"<div class='m-kv'><span class='m-k'>매수 기준 (조건식)</span><span class='m-v bold'>{esc(buy_criteria_plain)}</span></div>"
-                f"<div class='m-kv'><span class='m-k'>보유수량</span><span class='m-v'>{qty_i:,}주 (가능 {tradable_i:,})</span></div>"
+                + (
+                    f"<div class='m-kv'><span class='m-k'>청산/보호 상태</span><span class='m-v'>{esc(' | '.join(exit_st_list))}</span></div>"
+                    if exit_st_list
+                    else ""
+                )
+                + f"<div class='m-kv'><span class='m-k'>보유수량</span><span class='m-v'>{qty_i:,}주 (가능 {tradable_i:,})</span></div>"
                 f"<div class='m-kv'><span class='m-k'>평가금액</span><span class='m-v bold'>{eval_amt_i:,}원</span></div>"
                 f"<div class='m-kv'><span class='m-k'>매입가</span><span class='m-v'>{avg_px_str}</span></div>"
                 f"<div class='m-kv'><span class='m-k'>현재가</span><span class='m-v bold'>{cur_px_str}</span></div>"
@@ -4355,7 +4426,8 @@ def render_dashboard_html(
             "</article>"
         )
         holdings_section_body = (
-            "<div class='table-wrap desktop-only'><table id='holdings-table'>"
+            "<div class='mobile-only scroll-hint'>← 표를 좌우로 스크롤하여 전체 항목을 확인하세요 →</div>"
+            "<div class='table-wrap' id='holdings-table-wrap'><table id='holdings-table'>"
             "<thead><tr>"
             "<th>#</th><th>전략</th><th>매수 기준 (조건식)</th><th>종목명 (코드)</th><th>보유수량</th><th>매입가</th>"
             "<th>현재가</th><th>평가금액</th><th>평가손익</th><th>수익률(%)</th><th>계좌 비중</th>"
@@ -4372,7 +4444,10 @@ def render_dashboard_html(
             f"<td class='num bold'>{tot_weight:.2f}%</td>"
             "</tr></tfoot>"
             "</table></div>"
+            "<details class='mobile-only mobile-cards-details'>"
+            f"<summary class='mobile-cards-summary'>모바일 카드형 요약 보기 ({holdings_count}종목)</summary>"
             f"<div class='mobile-cards mobile-only'>{''.join(holding_cards_html)}</div>"
+            "</details>"
         )
     else:
         holdings_section_body = (
@@ -4560,7 +4635,8 @@ def render_dashboard_html(
         recent_10d_body = (
             f"{recent_summary_strip}"
             f"{filter_toolbar_html}"
-            "<div class='table-wrap desktop-only' id='trades-10d-table-wrap'><table id='trades-10d-table'>"
+            "<div class='mobile-only scroll-hint'>← 표를 좌우로 스크롤하여 전체 매매기록을 확인하세요 →</div>"
+            "<div class='table-wrap' id='trades-10d-table-wrap'><table id='trades-10d-table'>"
             "<thead><tr>"
             "<th>#</th><th>전략</th><th>종목명 (코드)</th><th>매수 일자 · 시간</th>"
             "<th>매수 가격 / 수량</th><th>매도 일자 · 시간</th><th>매도 가격 / 수량</th>"
@@ -4577,7 +4653,10 @@ def render_dashboard_html(
             f"<td class='ctr bold'>{completed_total_cnt}종목</td>"
             "</tr></tfoot>"
             "</table></div>"
+            "<details class='mobile-only mobile-cards-details'>"
+            f"<summary class='mobile-cards-summary'>모바일 카드형 요약 보기 ({completed_total_cnt}종목)</summary>"
             f"<div class='mobile-cards mobile-only' id='trades-10d-cards'>{''.join(c10_cards_html)}</div>"
+            "</details>"
             "<div id='trades-10d-empty-filter' class='empty-box' style='display:none;'>"
             "선택한 전략 조건에 해당하는 매매완료 종목이 없습니다.</div>"
         )
@@ -4841,6 +4920,9 @@ def render_dashboard_html(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
 <title>키움 모의투자 통합 계좌 대시보드 ({esc(as_of_date)})</title>
 <style>
   :root {{
@@ -4866,7 +4948,7 @@ def render_dashboard_html(
     -webkit-text-size-adjust: 100%;
   }}
   body {{ padding: 20px; }}
-  .wrap {{ max-width: 1380px; margin: 0 auto; background: #FFFFFF; }}
+  .wrap {{ max-width: 1380px; width: 100%; margin: 0 auto; background: #FFFFFF; }}
   header {{
     border-bottom: 2px solid #111827;
     padding-bottom: 12px;
@@ -4879,7 +4961,35 @@ def render_dashboard_html(
   }}
   h1 {{ margin: 0; font-size: 1.48rem; color: #111827; letter-spacing: -0.3px; }}
   h2 {{ margin: 0; font-size: 1.06rem; color: #111827; }}
-  .meta {{ font-size: 0.83rem; color: var(--muted); margin-top: 4px; word-break: keep-all; }}
+  .status-badges {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 8px;
+  }}
+  .status-badge {{
+    display: inline-flex;
+    align-items: center;
+    font-size: 0.78rem;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 999px;
+    line-height: 1.3;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }}
+  .status-badge-time {{
+    background: #EFF6FF;
+    color: #1D4ED8;
+    border: 1px solid #93C5FD;
+  }}
+  .status-badge-ledger {{
+    background: #ECFDF5;
+    color: #047857;
+    border: 1px solid #6EE7B7;
+  }}
+  .meta {{ font-size: 0.83rem; color: var(--muted); margin-top: 6px; word-break: keep-all; }}
   .mode-pill {{
     font-size: 0.77rem;
     font-weight: 700;
@@ -4956,6 +5066,8 @@ def render_dashboard_html(
     border-radius: 10px;
     padding: 16px 18px;
     margin-bottom: 16px;
+    min-width: 0;
+    max-width: 100%;
   }}
   .sec-head {{
     display: flex;
@@ -5048,9 +5160,36 @@ def render_dashboard_html(
   }}
 
   .table-wrap {{
+    display: block;
+    width: 100%;
+    max-width: 100%;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
     background: #FFFFFF;
+  }}
+  .scroll-hint {{
+    font-size: 0.72rem;
+    color: var(--muted);
+    text-align: right;
+    margin-bottom: 5px;
+    font-weight: 600;
+  }}
+  .mobile-cards-details {{
+    margin-top: 10px;
+  }}
+  .mobile-cards-summary {{
+    cursor: pointer;
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--accent);
+    background: var(--soft);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 7px 10px;
+    list-style: none;
+  }}
+  .mobile-cards-details[open] .mobile-cards-summary {{
+    margin-bottom: 8px;
   }}
   table {{
     width: 100%;
@@ -5311,6 +5450,8 @@ def render_dashboard_html(
     body {{ padding: 10px; }}
     h1 {{ font-size: 1.20rem; }}
     h2 {{ font-size: 0.98rem; }}
+    .status-badges {{ gap: 5px; }}
+    .status-badge {{ font-size: 0.74rem; padding: 4px 9px; white-space: normal; }}
     .mode-pill {{ white-space: normal; font-size: 0.72rem; }}
     .refresh-bar {{ padding: 9px 11px; }}
     .refresh-btn {{ width: 100%; text-align: center; padding: 8px 12px; }}
@@ -5318,9 +5459,15 @@ def render_dashboard_html(
     .kpi {{ padding: 10px 10px; }}
     .kpi-val {{ font-size: 1.02rem; }}
     .panel {{ padding: 12px 11px; }}
-    .desktop-only {{ display: none; }}
+    .table-wrap {{
+      display: block;
+      width: 100%;
+      max-width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }}
     .mobile-only {{ display: block; }}
-    .mobile-cards.mobile-only {{ display: flex; }}
+    .mobile-cards-details[open] .mobile-cards.mobile-only {{ display: flex; }}
     .filter-btn {{ padding: 6px 10px; font-size: 0.76rem; min-height: 32px; }}
     .filter-count {{ margin-left: 0; width: 100%; }}
     .ts-chip {{ width: 100%; }}
@@ -5337,6 +5484,10 @@ def render_dashboard_html(
   <header>
     <div>
       <h1>키움 모의투자 통합 계좌 대시보드</h1>
+      <div class="status-badges" id="dashboard-freshness-badges">
+        <span class="status-badge status-badge-time" id="badge-generated-at">최종 생성 시각: {esc(generated_at_min_kst)}</span>
+        <span class="status-badge status-badge-ledger" id="badge-latest-ledger-date">최신 원장 기준일: {esc(latest_ledger_date)}</span>
+      </div>
       <div class="meta">
         계좌: {esc(account_masked)} · 기준일: {esc(as_of_date)} · 갱신 시각: {esc(generated_at_kst)} ·
         기준 원금: {base_capital:,}원
@@ -5350,10 +5501,10 @@ def render_dashboard_html(
       <div class="refresh-time">최근 갱신 시각: {esc(generated_at_kst)}</div>
       <div class="refresh-guide">
         장중 수동 새로고침 안내: PC 로컬은 <strong>run_account_dashboard_silent.vbs</strong>(또는 <code>python account_dashboard.py</code>) 재실행 후 새로고침 ·
-        모바일(GitHub Pages)은 GitHub Actions <strong>Run workflow</strong> 실행(평일 15:35 KST 자동 갱신) 후 아래 버튼을 눌러 주세요.
+        모바일(GitHub Pages)은 원장 푸시 시 즉시 자동 재빌드 및 평일 15:35 / 15:45 KST 자동 갱신(또는 GitHub Actions <strong>Run workflow</strong> 실행) 후 아래 버튼을 눌러 주세요.
       </div>
     </div>
-    <button type="button" class="refresh-btn" onclick="window.location.reload()">화면 새로고침</button>
+    <button type="button" class="refresh-btn" onclick="(function(){{if(window.location.protocol.indexOf('http')===0){{try{{var u=new URL(window.location.href);u.searchParams.set('_ts',String(Date.now()));window.location.replace(u.toString());return;}}catch(e){{}}}}window.location.reload();}})()">화면 새로고침</button>
   </div>
 {unauth_banner_html}
   <div class="kpi-grid">
