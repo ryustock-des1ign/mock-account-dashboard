@@ -1,1 +1,2 @@
-date,time,strategy_id,strategy_name,ord_no,code,name,side,qty,price
+﻿date,time,strategy_id,strategy_name,ord_no,code,name,side,qty,price
+2026-12-21,09:00:33,hidden_stock_rotation_v2_c085,히든종목 순환매,0008732,354320,알멕,BUY,62,52500.0

@@ -1,0 +1,74 @@
+{
+  "strategy_id": "hidden_stock_rotation_v2_c085",
+  "strategy_name": "심야의 히든종목 순환매 V2-C085",
+  "short_name": "히든종목 순환매",
+  "broker": "KIWOOM_PAPER_API",
+  "updated_at": "2026-12-21T15:30:25.247160+09:00",
+  "updated_at_kst": "2026-12-21 15:30:25 KST",
+  "budget": {
+    "initial_capital_krw": 10000000,
+    "per_stock_budget_krw": 3300000,
+    "cash_krw": 6745000,
+    "invested_krw": 3255000,
+    "total_equity_krw": 9913200
+  },
+  "kpi": {
+    "total_return_pct": -0.87,
+    "realized_pnl_krw": 0,
+    "unrealized_pnl_krw": -86800,
+    "win_rate_pct": 0.0,
+    "profit_factor": 0.0,
+    "mdd_pct": -0.87,
+    "closed_trades": 0,
+    "open_positions_count": 1,
+    "market_regime": "BULL_STABLE"
+  },
+  "open_positions": [
+    {
+      "ticker": "354320",
+      "name": "알멕",
+      "entry_date": "2026-12-21",
+      "entry_time": "09:00:33",
+      "entry_price": 52500,
+      "initial_qty": 62,
+      "remaining_qty": 62,
+      "current_price": 51100,
+      "peak_price": 54800,
+      "pnl_pct": -2.67,
+      "unrealized_pnl_krw": -86800,
+      "realized_pnl_krw": 0,
+      "initial_stop_price": 47250,
+      "active_stop_price": 47250,
+      "stop_price": 47250,
+      "tp1_price": 60300,
+      "tp1_qty": 21,
+      "tp1_filled": false,
+      "tp2_price": 65100,
+      "tp2_qty": 21,
+      "tp2_filled": false,
+      "tp3_trailing_qty": 20,
+      "breakeven_price": 52800,
+      "breakeven_locked": false,
+      "peak_trail_activate_price": 70800,
+      "peak_trail_active": false,
+      "peak_trailing_stop_price": null,
+      "holding_days": 1,
+      "entry_reason": "히든 V2-C085 (P4 · T1_OPEN)",
+      "status": "OPEN",
+      "tags": [
+        "HIGH_MOMENTUM_WATCH"
+      ]
+    }
+  ],
+  "equity_curve": [
+    {
+      "date": "2026-12-21",
+      "equity_krw": 9913200,
+      "cash_krw": 6745000,
+      "invested_krw": 3255000,
+      "return_pct": -0.87
+    }
+  ],
+  "recent_trades": [],
+  "closed_positions": []
+}
