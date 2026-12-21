@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>키움 모의투자 통합 계좌 대시보드 (2026-12-20)</title>
+<title>키움 모의투자 통합 계좌 대시보드 (2026-12-21)</title>
 <style>
   :root {
     --bg: #FFFFFF;
@@ -378,6 +378,11 @@
     color: #B45309;
     border: 1px solid #FDE68A;
   }
+  .pill-strat-hidden {
+    background: #ECFDF5;
+    color: #047857;
+    border: 1px solid #A7F3D0;
+  }
   .pill-strat-unauthorized {
     background: #FEF2F2;
     color: #B91C1C;
@@ -495,7 +500,7 @@
     <div>
       <h1>키움 모의투자 통합 계좌 대시보드</h1>
       <div class="meta">
-        계좌: 모의계좌 (미기재) · 기준일: 2026-12-20 · 갱신 시각: 2026-12-20 12:45:05 KST ·
+        계좌: 모의계좌 (미기재) · 기준일: 2026-12-21 · 갱신 시각: 2026-12-21 15:52:15 KST ·
         기준 원금: 50,000,000원
       </div>
     </div>
@@ -504,7 +509,7 @@
 
   <div class="refresh-bar">
     <div class="refresh-info">
-      <div class="refresh-time">최근 갱신 시각: 2026-12-20 12:45:05 KST</div>
+      <div class="refresh-time">최근 갱신 시각: 2026-12-21 15:52:15 KST</div>
       <div class="refresh-guide">
         장중 수동 새로고침 안내: PC 로컬은 <strong>run_account_dashboard_silent.vbs</strong>(또는 <code>python account_dashboard.py</code>) 재실행 후 새로고침 ·
         모바일(GitHub Pages)은 GitHub Actions <strong>Run workflow</strong> 실행(평일 15:35 KST 자동 갱신) 후 아래 버튼을 눌러 주세요.
@@ -516,73 +521,73 @@
   <div class="kpi-grid">
     <div class="kpi">
       <div class="kpi-lbl">총 평가자산 (원)</div>
-      <div class="kpi-val">50,128,598원</div>
-      <div class="kpi-sub">전일 대비 <span class=" bold">0원 (0.00%)</span></div>
+      <div class="kpi-val">49,896,431원</div>
+      <div class="kpi-sub">전일 대비 <span class="down bold">-232,167원 (-0.46%)</span></div>
     </div>
     <div class="kpi">
       <div class="kpi-lbl">누적 수익률 (%)</div>
-      <div class="kpi-val up">+0.26%</div>
-      <div class="kpi-sub">초기 원금 대비 <span class="up bold">+128,598원</span></div>
+      <div class="kpi-val down">-0.21%</div>
+      <div class="kpi-sub">초기 원금 대비 <span class="down bold">-103,569원</span></div>
     </div>
     <div class="kpi">
       <div class="kpi-lbl">총 평가손익 (원 / %)</div>
-      <div class="kpi-val up">+58,745원</div>
-      <div class="kpi-sub">보유 수익률 <span class="up bold">+7.80%</span></div>
+      <div class="kpi-val up">+20,136원</div>
+      <div class="kpi-sub">보유 수익률 <span class="up bold">+0.50%</span></div>
     </div>
     <div class="kpi">
       <div class="kpi-lbl">가용 예수금 (원)</div>
-      <div class="kpi-val">49,314,176원</div>
-      <div class="kpi-sub">예수금 50,000,000원 · D+2 49,314,176원</div>
+      <div class="kpi-val">45,840,578원</div>
+      <div class="kpi-sub">예수금 50,000,000원 · D+2 45,840,578원</div>
     </div>
     <div class="kpi">
       <div class="kpi-lbl">현재 보유 종목</div>
-      <div class="kpi-val">1종목</div>
-      <div class="kpi-sub">매입 753,047원 · 평가 818,920원</div>
+      <div class="kpi-val">2종목</div>
+      <div class="kpi-sub">매입 4,021,647원 · 평가 4,078,280원</div>
     </div>
     <div class="kpi">
       <div class="kpi-lbl">최근 10거래일 매매완료</div>
-      <div class="kpi-val">0종목</div>
-      <div class="kpi-sub">체결 2건 (매수 1 / 매도 1) · 오늘 0건</div>
+      <div class="kpi-val">1종목</div>
+      <div class="kpi-sub">체결 5건 (매수 3 / 매도 2) · 오늘 3건</div>
     </div>
   </div>
 
   <section class="panel" id="section-holdings">
     <div class="sec-head">
-      <h2>1. 현재 보유 종목 전체 (1종목)</h2>
+      <h2>1. 현재 보유 종목 전체 (2종목)</h2>
       <span class="sec-sub">잔여 수량 1주 이상 보유 종목 · 수익률 높은 순 정렬 · 수익 빨강 / 손실 파랑</span>
     </div>
-    <div class='table-wrap desktop-only'><table id='holdings-table'><thead><tr><th>#</th><th>전략</th><th>매수 기준 (조건식)</th><th>종목명 (코드)</th><th>보유수량</th><th>매입가</th><th>현재가</th><th>평가금액</th><th>평가손익</th><th>수익률(%)</th><th>계좌 비중</th></tr></thead><tbody><tr><td class='ctr muted'>1</td><td class='ctr'><span class='pill-strat pill-strat-geobuk'>거북선 라인</span></td><td class='ctr'><span class='pill-cond'>거북선 라인 조건식</span></td><td class='bold'>우리넷<div class='sub'>115440</div></td><td class='num'>59주<div class='sub'>가능 59주</div></td><td class='num'>12,764원</td><td class='num bold'>13,880원</td><td class='num'>818,920원</td><td class='num bold up'>+58,746원</td><td class='num bold up'>+7.80%</td><td class='num'>1.63%</td></tr></tbody><tfoot><tr class='sum-row'><td colspan='4' class='bold'>보유 종목 합계</td><td class='num bold'>1종목</td><td class='num muted'>매입 753,047원</td><td></td><td class='num bold'>818,920원</td><td class='num bold up'>+58,745원</td><td class='num bold up'>+7.80%</td><td class='num bold'>1.63%</td></tr></tfoot></table></div><div class='mobile-cards mobile-only'><article class='m-card holding-card'><div class='m-card-head'><div class='m-card-title-wrap'><div class='m-badges'><span class='pill-strat pill-strat-geobuk'>거북선 라인</span></div><div class='m-stock-name'>우리넷 <span class='m-ticker'>115440</span></div></div><div class='m-card-pnl'><div class='m-pnl-pct up'>+7.80%</div><div class='m-pnl-krw up'>+58,746원</div></div></div><div class='m-grid'><div class='m-kv'><span class='m-k'>매수 기준 (조건식)</span><span class='m-v bold'>거북선 라인 조건식</span></div><div class='m-kv'><span class='m-k'>보유수량</span><span class='m-v'>59주 (가능 59)</span></div><div class='m-kv'><span class='m-k'>평가금액</span><span class='m-v bold'>818,920원</span></div><div class='m-kv'><span class='m-k'>매입가</span><span class='m-v'>12,764원</span></div><div class='m-kv'><span class='m-k'>현재가</span><span class='m-v bold'>13,880원</span></div><div class='m-kv'><span class='m-k'>평가손익</span><span class='m-v bold up'>+58,746원</span></div><div class='m-kv'><span class='m-k'>계좌 비중</span><span class='m-v'>1.63%</span></div></div></article><article class='m-card m-card-sum'><div class='m-card-head'><div class='m-stock-name'>보유 합계 (1종목)</div><div class='m-card-pnl'><div class='m-pnl-pct up'>+7.80%</div><div class='m-pnl-krw up'>+58,745원</div></div></div><div class='m-grid'><div class='m-kv'><span class='m-k'>총 매입금액</span><span class='m-v'>753,047원</span></div><div class='m-kv'><span class='m-k'>총 평가금액</span><span class='m-v bold'>818,920원</span></div><div class='m-kv'><span class='m-k'>주식 비중</span><span class='m-v bold'>1.63%</span></div><div class='m-kv'><span class='m-k'>가용 예수금</span><span class='m-v'>49,314,176원</span></div></div></article></div>
+    <div class='table-wrap desktop-only'><table id='holdings-table'><thead><tr><th>#</th><th>전략</th><th>매수 기준 (조건식)</th><th>종목명 (코드)</th><th>보유수량</th><th>매입가</th><th>현재가</th><th>평가금액</th><th>평가손익</th><th>수익률(%)</th><th>계좌 비중</th></tr></thead><tbody><tr><td class='ctr muted'>1</td><td class='ctr'><span class='pill-strat pill-strat-geobuk'>거북선 라인</span></td><td class='ctr'><span class='pill-cond'>거북선 라인 조건식</span></td><td class='bold'>우리넷<div class='sub'>115440</div></td><td class='num'>59주<div class='sub'>가능 59주</div></td><td class='num'>12,764원</td><td class='num bold'>15,320원</td><td class='num'>903,880원</td><td class='num bold up'>+143,236원</td><td class='num bold up'>+19.02%</td><td class='num'>1.81%</td></tr><tr><td class='ctr muted'>2</td><td class='ctr'><span class='pill-strat pill-strat-hidden'>히든종목 순환매</span></td><td class='ctr'><span class='pill-cond'>히든 V2-C085 (P4 · T1_OPEN)</span><div class='sub'>TP1 60,300/21주 · TP2 65,100/21주 · 손절 47,250</div></td><td class='bold'>알멕<div class='sub'>354320</div></td><td class='num'>62주<div class='sub'>가능 62주</div></td><td class='num'>52,719원</td><td class='num bold'>51,200원</td><td class='num'>3,174,400원</td><td class='num bold down'>-123,098원</td><td class='num bold down'>-3.77%</td><td class='num'>6.36%</td></tr></tbody><tfoot><tr class='sum-row'><td colspan='4' class='bold'>보유 종목 합계</td><td class='num bold'>2종목</td><td class='num muted'>매입 4,021,647원</td><td></td><td class='num bold'>4,078,280원</td><td class='num bold up'>+20,136원</td><td class='num bold up'>+0.50%</td><td class='num bold'>8.17%</td></tr></tfoot></table></div><div class='mobile-cards mobile-only'><article class='m-card holding-card'><div class='m-card-head'><div class='m-card-title-wrap'><div class='m-badges'><span class='pill-strat pill-strat-geobuk'>거북선 라인</span></div><div class='m-stock-name'>우리넷 <span class='m-ticker'>115440</span></div></div><div class='m-card-pnl'><div class='m-pnl-pct up'>+19.02%</div><div class='m-pnl-krw up'>+143,236원</div></div></div><div class='m-grid'><div class='m-kv'><span class='m-k'>매수 기준 (조건식)</span><span class='m-v bold'>거북선 라인 조건식</span></div><div class='m-kv'><span class='m-k'>보유수량</span><span class='m-v'>59주 (가능 59)</span></div><div class='m-kv'><span class='m-k'>평가금액</span><span class='m-v bold'>903,880원</span></div><div class='m-kv'><span class='m-k'>매입가</span><span class='m-v'>12,764원</span></div><div class='m-kv'><span class='m-k'>현재가</span><span class='m-v bold'>15,320원</span></div><div class='m-kv'><span class='m-k'>평가손익</span><span class='m-v bold up'>+143,236원</span></div><div class='m-kv'><span class='m-k'>계좌 비중</span><span class='m-v'>1.81%</span></div></div></article><article class='m-card holding-card'><div class='m-card-head'><div class='m-card-title-wrap'><div class='m-badges'><span class='pill-strat pill-strat-hidden'>히든종목 순환매</span></div><div class='m-stock-name'>알멕 <span class='m-ticker'>354320</span></div></div><div class='m-card-pnl'><div class='m-pnl-pct down'>-3.77%</div><div class='m-pnl-krw down'>-123,098원</div></div></div><div class='m-grid'><div class='m-kv'><span class='m-k'>매수 기준 (조건식)</span><span class='m-v bold'>히든 V2-C085 (P4 · T1_OPEN)</span></div><div class='m-kv'><span class='m-k'>보유수량</span><span class='m-v'>62주 (가능 62)</span></div><div class='m-kv'><span class='m-k'>평가금액</span><span class='m-v bold'>3,174,400원</span></div><div class='m-kv'><span class='m-k'>매입가</span><span class='m-v'>52,719원</span></div><div class='m-kv'><span class='m-k'>현재가</span><span class='m-v bold'>51,200원</span></div><div class='m-kv'><span class='m-k'>평가손익</span><span class='m-v bold down'>-123,098원</span></div><div class='m-kv'><span class='m-k'>계좌 비중</span><span class='m-v'>6.36%</span></div></div></article><article class='m-card m-card-sum'><div class='m-card-head'><div class='m-stock-name'>보유 합계 (2종목)</div><div class='m-card-pnl'><div class='m-pnl-pct up'>+0.50%</div><div class='m-pnl-krw up'>+20,136원</div></div></div><div class='m-grid'><div class='m-kv'><span class='m-k'>총 매입금액</span><span class='m-v'>4,021,647원</span></div><div class='m-kv'><span class='m-k'>총 평가금액</span><span class='m-v bold'>4,078,280원</span></div><div class='m-kv'><span class='m-k'>주식 비중</span><span class='m-v bold'>8.17%</span></div><div class='m-kv'><span class='m-k'>가용 예수금</span><span class='m-v'>45,840,578원</span></div></div></article></div>
   </section>
 
   <section class="panel" id="section-recent-10d">
     <div class="sec-head">
-      <h2>2. 최근 10일간 매매완료 종목 (0종목)</h2>
-      <span class="sec-sub">2026-12-07 ~ 2026-12-20 · 키움 API 10거래일 + 원장 통합 · 전량 청산(보유 0주) 종목만 표시</span>
+      <h2>2. 최근 10일간 매매완료 종목 (1종목)</h2>
+      <span class="sec-sub">2026-12-08 ~ 2026-12-21 · 키움 API 10거래일 + 원장 통합 · 전량 청산(보유 0주) 종목만 표시</span>
     </div>
-    <div class='trade-summary-strip'><div class='ts-chip'><span class='ts-lbl'>조회 구간</span><span class='ts-val'>2026-12-07 ~ 2026-12-20 (10거래일)</span></div><div class='ts-chip'><span class='ts-lbl'>당일 상태</span><span class='ts-val'>오늘 체결 내역 없음 (2026-12-20)</span></div><div class='ts-chip'><span class='ts-lbl'>매매완료</span><span class='ts-val bold'>0종목</span></div><div class='ts-chip'><span class='ts-lbl'>3개 전략 실현손익</span><span class='ts-val'><span class='muted'>-</span></span></div></div><div class='empty-box'>최근 10일간 매매완료된 종목이 없습니다.</div>
+    <div class='trade-summary-strip'><div class='ts-chip'><span class='ts-lbl'>조회 구간</span><span class='ts-val'>2026-12-08 ~ 2026-12-21 (10거래일)</span></div><div class='ts-chip'><span class='ts-lbl'>당일 상태</span><span class='ts-val'>오늘(2026-12-21) 체결·주문 3건</span></div><div class='ts-chip'><span class='ts-lbl'>매매완료</span><span class='ts-val bold'>1종목</span></div><div class='ts-chip'><span class='ts-lbl'>4개 전략 실현손익</span><span class='ts-val'><span class='bold down'>-165,150원</span></span></div></div><div class='filter-bar' id='trades-10d-filters'><div class='filter-row'><span class='filter-label'>전략</span><div class='filter-group' role='group' aria-label='전략 필터'><button type='button' class='filter-btn active' data-filter-strategy='ALL'>전체 <span class='f-cnt'>1</span></button><button type='button' class='filter-btn' data-filter-strategy='daily_rebound_3m_scanner'>3분봉 단타 <span class='f-cnt'>0</span></button><button type='button' class='filter-btn' data-filter-strategy='weekly_box_master'>주봉 마스터 <span class='f-cnt'>0</span></button><button type='button' class='filter-btn' data-filter-strategy='geobukseon_line'>거북선 라인 <span class='f-cnt'>1</span></button><button type='button' class='filter-btn' data-filter-strategy='hidden_stock_rotation_v2_c085'>히든종목 순환매 <span class='f-cnt'>0</span></button><button type='button' class='filter-btn' data-filter-strategy='unauthorized'>비인가 수동매매 <span class='f-cnt'>0</span></button></div><span class='filter-count' id='trade-filter-count'>표시 중: 1종목 / 전체 1종목</span></div></div><div class='table-wrap desktop-only' id='trades-10d-table-wrap'><table id='trades-10d-table'><thead><tr><th>#</th><th>전략</th><th>종목명 (코드)</th><th>매수 일자 · 시간</th><th>매수 가격 / 수량</th><th>매도 일자 · 시간</th><th>매도 가격 / 수량</th><th>실현손익 (수익률%)</th><th>상태</th></tr></thead><tbody><tr class='trade-item trade-row' data-strategy='geobukseon_line'><td class='ctr muted'>1</td><td class='ctr'><span class='pill-strat pill-strat-geobuk'>거북선 라인</span></td><td class='bold'>드림시큐리티<div class='sub'>203650</div></td><td class='ctr'>2026-12-21<div class='sub'>09:25:08</div></td><td class='num'><span class='bold'>4,478원</span> / 734주</td><td class='ctr'>2026-12-21<div class='sub'>09:50:53</div></td><td class='num'><span class='bold'>4,253원</span> / 734주</td><td class='num'><span class='bold down'>-165,150원 (-5.02%)</span><div class='sub' title='체결 원장 이동평균 단가 기준 추정'>(추정)</div></td><td class='ctr'><span class='pill-done'>매매완료</span></td></tr></tbody><tfoot><tr class='sum-row'><td colspan='3' class='bold'>매매완료 합계<div class='sub'>비인가 수동매매 제외</div></td><td class='ctr muted'>매수 합계</td><td class='num muted'>3,286,852원</td><td class='ctr muted'>매도 합계</td><td class='num bold'>3,121,702원</td><td class='num'><span class='bold down'>-165,150원</span></td><td class='ctr bold'>1종목</td></tr></tfoot></table></div><div class='mobile-cards mobile-only' id='trades-10d-cards'><article class='m-card trade-card trade-item' data-strategy='geobukseon_line'><div class='m-card-head'><div class='m-card-title-wrap'><div class='m-badges'><span class='pill-strat pill-strat-geobuk'>거북선 라인</span> <span class='pill-done'>매매완료</span></div><div class='m-stock-name'>드림시큐리티 <span class='m-ticker'>203650</span></div></div><div class='m-card-pnl'><div class='m-pnl-pct down'>-5.02%</div><div class='m-pnl-krw down'>-165,150원</div></div></div><div class='m-grid'><div class='m-kv'><span class='m-k'>매수 일자 · 시간</span><span class='m-v'>2026-12-21 09:25:08</span></div><div class='m-kv'><span class='m-k'>매수 가격 / 수량</span><span class='m-v'>4,478원 / 734주</span></div><div class='m-kv'><span class='m-k'>매도 일자 · 시간</span><span class='m-v'>2026-12-21 09:50:53</span></div><div class='m-kv'><span class='m-k'>매도 가격 / 수량</span><span class='m-v bold'>4,253원 / 734주</span></div></div></article></div><div id='trades-10d-empty-filter' class='empty-box' style='display:none;'>선택한 전략 조건에 해당하는 매매완료 종목이 없습니다.</div>
   </section>
 
   <section class="panel" id="section-strategies">
     <div class="sec-head">
-      <h2>3. 전략별 일일 매매·손익 통합 현황 (3분봉 단타 · 주봉 마스터 · 거북선 라인)</h2>
-      <span class="sec-sub">전략당 10,000,000원 (운영 3개 30,000,000원 + 예비 슬롯 20,000,000원) · 비인가 수동매매 집계 제외</span>
+      <h2>3. 전략별 일일 매매·손익 통합 현황 (3분봉 단타 · 주봉 마스터 · 거북선 라인 · 히든종목 순환매)</h2>
+      <span class="sec-sub">전략당 10,000,000원 (운영 4개 40,000,000원 + 예비 슬롯 10,000,000원) · 비인가 수동매매 집계 제외</span>
     </div>
-    <div class='table-wrap'><table><thead><tr><th>전략명</th><th>상태</th><th>배정 자본금</th><th>보유 포지션</th><th>당일 체결 (매수/매도)</th><th>당일 실현손익</th><th>보유 평가손익</th><th>전략 합산손익 (수익률)</th><th>원장 갱신 / 리포트</th></tr></thead><tbody><tr><td><span class='pill-strat pill-strat-rebound'>3분봉 단타</span><div class='sub'>daily_rebound_3m_scanner</div></td><td class='ctr'><span class='pill-ok'>연결됨</span></td><td class='num'>10,000,000원</td><td class='ctr bold'>0종목<div class='sub'>-</div></td><td class='ctr'>매수 0 / 매도 0<div class='sub'>차단 0건</div></td><td class='num bold '>0원</td><td class='num bold '>0원</td><td class='num bold '>0원<div class='sub '>0.00%</div></td><td class='ctr muted'>원장동기화</td></tr><tr><td><span class='pill-strat pill-strat-weekly'>주봉 마스터</span><div class='sub'>weekly_box_master</div></td><td class='ctr'><span class='pill-ok'>연결됨</span></td><td class='num'>10,000,000원</td><td class='ctr bold'>0종목<div class='sub'>-</div></td><td class='ctr'>매수 0 / 매도 0<div class='sub'>차단 0건</div></td><td class='num bold '>0원</td><td class='num bold '>0원</td><td class='num bold '>0원<div class='sub '>0.00%</div></td><td class='ctr muted'>원장동기화</td></tr><tr><td><span class='pill-strat pill-strat-geobuk'>거북선 라인</span><div class='sub'>geobukseon_line</div></td><td class='ctr'><span class='pill-ok'>연결됨</span></td><td class='num'>10,000,000원</td><td class='ctr bold'>1종목<div class='sub'>우리넷(59주)</div></td><td class='ctr'>매수 0 / 매도 0<div class='sub'>차단 0건</div></td><td class='num bold '>0원</td><td class='num bold up'>+65,785원</td><td class='num bold up'>+65,785원<div class='sub up'>+0.66%</div></td><td class='ctr muted'>원장동기화</td></tr></tbody><tfoot><tr class='sum-row'><td colspan='2' class='bold'>3개 전략 합계<div class='sub'>비인가 수동매매 제외</div></td><td class='num bold'>30,000,000원</td><td class='ctr bold'>1종목</td><td class='ctr bold'>매수 0 / 매도 0 (차단 0)</td><td class='num bold '>0원</td><td class='num bold up'>+65,785원</td><td class='num bold up'>+65,785원<div class='sub up'>+0.22%</div></td><td></td></tr><tr class='reserve-row'><td colspan='2' class='muted bold'>신규 전략 예비 슬롯</td><td class='num muted bold'>20,000,000원</td><td colspan='6' class='muted'>총 원금 50,000,000원 = 운영 3개 전략 합계 30,000,000원 + 신규 전략 예비 슬롯 20,000,000원</td></tr></tfoot></table></div>
+    <div class='table-wrap'><table><thead><tr><th>전략명</th><th>상태</th><th>배정 자본금</th><th>보유 포지션 (TP1/TP2/본절/손절)</th><th>당일 체결 (매수/매도)</th><th>당일 실현손익</th><th>보유 평가손익</th><th>전략 합산손익 (수익률)</th><th>승률 / PF / MDD</th><th>원장 갱신 / 리포트</th></tr></thead><tbody><tr><td><span class='pill-strat pill-strat-rebound'>3분봉 단타</span><div class='sub'>daily_rebound_3m_scanner</div></td><td class='ctr'><span class='pill-ok'>연결됨</span></td><td class='num'>10,000,000원</td><td class='ctr bold'>0종목<div class='sub'>-</div></td><td class='ctr'>매수 0 / 매도 0<div class='sub'>차단 0건</div></td><td class='num bold '>0원</td><td class='num bold '>0원</td><td class='num bold '>0원<div class='sub '>0.00%</div></td><td class='ctr'><div class='bold'>승률 - · PF -</div><div class='sub'>MDD -</div></td><td class='ctr muted'>원장동기화</td></tr><tr><td><span class='pill-strat pill-strat-weekly'>주봉 마스터</span><div class='sub'>weekly_box_master</div></td><td class='ctr'><span class='pill-ok'>연결됨</span></td><td class='num'>10,000,000원</td><td class='ctr bold'>0종목<div class='sub'>-</div></td><td class='ctr'>매수 0 / 매도 0<div class='sub'>차단 0건</div></td><td class='num bold '>0원</td><td class='num bold '>0원</td><td class='num bold '>0원<div class='sub '>0.00%</div></td><td class='ctr'><div class='bold'>승률 - · PF -</div><div class='sub'>MDD -</div></td><td class='ctr muted'>원장동기화</td></tr><tr><td><span class='pill-strat pill-strat-geobuk'>거북선 라인</span><div class='sub'>geobukseon_line</div></td><td class='ctr'><span class='pill-ok'>연결됨</span></td><td class='num'>10,000,000원</td><td class='ctr bold'>1종목<div class='sub'>우리넷(59주)</div></td><td class='ctr'>매수 1 / 매도 1<div class='sub'>차단 0건</div></td><td class='num bold '>0원</td><td class='num bold up'>+150,745원</td><td class='num bold up'>+150,745원<div class='sub up'>+1.51%</div></td><td class='ctr'><div class='bold'>승률 - · PF -</div><div class='sub'>MDD -</div></td><td class='ctr muted'>원장동기화</td></tr><tr><td><span class='pill-strat pill-strat-hidden'>히든종목 순환매</span><div class='sub'>hidden_stock_rotation_v2_c085</div></td><td class='ctr'><span class='pill-ok'>연결됨</span></td><td class='num'>10,000,000원</td><td class='ctr bold'>1종목<div class='sub'>알멕(62주 · TP1 60,300/21주 · TP2 65,100/21주 · 손절 47,250)</div></td><td class='ctr'>매수 1 / 매도 0<div class='sub'>차단 0건</div></td><td class='num bold '>0원</td><td class='num bold down'>-80,600원</td><td class='num bold down'>-80,600원<div class='sub down'>-0.81%</div></td><td class='ctr'><div class='bold'>승률 - · PF -</div><div class='sub'>MDD -0.87%</div></td><td class='ctr muted'>2026-12-21 15:45:42 KST</td></tr></tbody><tfoot><tr class='sum-row'><td colspan='2' class='bold'>4개 전략 합계<div class='sub'>비인가 수동매매 제외</div></td><td class='num bold'>40,000,000원</td><td class='ctr bold'>2종목</td><td class='ctr bold'>매수 2 / 매도 1 (차단 0)</td><td class='num bold '>0원</td><td class='num bold up'>+70,145원</td><td class='num bold up'>+70,145원<div class='sub up'>+0.18%</div></td><td class='ctr muted'>-</td><td></td></tr><tr class='reserve-row'><td colspan='2' class='muted bold'>신규 전략 예비 슬롯</td><td class='num muted bold'>10,000,000원</td><td colspan='7' class='muted'>총 원금 50,000,000원 = 운영 4개 전략 합계 40,000,000원 + 신규 전략 예비 슬롯 10,000,000원</td></tr></tfoot></table></div>
   </section>
   <section class="panel" id="section-daily-equity">
     <div class="sec-head">
-      <h2>4. 최근 30영업일 일자별 결산 요약 (매매 발생일 1일)</h2>
+      <h2>4. 최근 30영업일 일자별 결산 요약 (매매 발생일 2일)</h2>
       <span class="sec-sub">누적 원장: data/daily_equity_history.csv · 매매(체결) 0건 일자 생략</span>
     </div>
-    <div class='table-wrap'><table id='daily-equity-table'><thead><tr><th>일자</th><th>총 평가자산</th><th>가용 예수금</th><th>총 매입금액</th><th>총 평가손익</th><th>전일 대비 (원/%)</th><th>누적 수익률</th><th>보유</th></tr></thead><tbody><tr><td class='ctr bold'>2026-12-18</td><td class='num bold'>50,128,598원</td><td class='num'>49,314,176원</td><td class='num'>753,047원</td><td class='num bold up'>+58,745원</td><td class='num up'>+128,598원 (+0.26%)</td><td class='num bold up'>+0.26%</td><td class='ctr'>1종목</td></tr></tbody></table></div>
+    <div class='table-wrap'><table id='daily-equity-table'><thead><tr><th>일자</th><th>총 평가자산</th><th>가용 예수금</th><th>총 매입금액</th><th>총 평가손익</th><th>전일 대비 (원/%)</th><th>누적 수익률</th><th>보유</th></tr></thead><tbody><tr><td class='ctr bold'>2026-12-21</td><td class='num bold'>49,896,431원</td><td class='num'>45,840,578원</td><td class='num'>4,021,647원</td><td class='num bold up'>+20,136원</td><td class='num down'>-232,167원 (-0.46%)</td><td class='num bold down'>-0.21%</td><td class='ctr'>2종목</td></tr><tr><td class='ctr bold'>2026-12-18</td><td class='num bold'>50,128,598원</td><td class='num'>49,314,176원</td><td class='num'>753,047원</td><td class='num bold up'>+58,745원</td><td class='num up'>+128,598원 (+0.26%)</td><td class='num bold up'>+0.26%</td><td class='ctr'>1종목</td></tr></tbody></table></div>
   </section>
 
   <section class="panel" id="section-cumulative-ledger">
     <div class="sec-head">
-      <h2>5. 누적 체결 원장 (완결 거래 0건)</h2>
+      <h2>5. 누적 체결 원장 (완결 거래 1건)</h2>
       <span class="sec-sub">보유 중 종목 제외 · 전량 청산 완결 거래만 종목·사이클별 1줄 표시</span>
     </div>
-    <div class='empty-box'>완결된 누적 체결 내역이 없습니다.</div>
+    <div class='table-wrap'><table id='cumulative-ledger-table'><thead><tr><th>종목명 (코드)</th><th>매수 가격 / 수량</th><th>매도 가격 / 수량</th><th>이익가</th><th>손절가</th></tr></thead><tbody><tr><td class='bold'>드림시큐리티<div class='sub'>203650</div></td><td class='num'><span class='bold'>4,478원</span> / 734주</td><td class='num'><span class='bold'>4,253원</span> / 734주</td><td class='num'><span class='muted'>-</span></td><td class='num'><span class='muted'>-</span></td></tr></tbody></table></div>
   </section>
 
   <footer>
