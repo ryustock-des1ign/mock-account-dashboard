@@ -3,8 +3,8 @@
   "strategy_name": "심야의 히든종목 순환매 V2-C085",
   "short_name": "히든종목 순환매",
   "broker": "KIWOOM_PAPER_API",
-  "updated_at": "2026-12-21T15:30:25.247160+09:00",
-  "updated_at_kst": "2026-12-21 15:30:25 KST",
+  "updated_at": "2026-12-21T15:45:42.275914+09:00",
+  "updated_at_kst": "2026-12-21 15:45:42 KST",
   "budget": {
     "initial_capital_krw": 10000000,
     "per_stock_budget_krw": 3300000,
