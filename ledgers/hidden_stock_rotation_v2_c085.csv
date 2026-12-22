@@ -1,2 +1,4 @@
 ﻿date,time,strategy_id,strategy_name,ord_no,code,name,side,qty,price
 2026-12-21,09:00:33,hidden_stock_rotation_v2_c085,히든종목 순환매,0008732,354320,알멕,BUY,62,52500.0
+2026-12-22,09:00:42,hidden_stock_rotation_v2_c085,히든종목 순환매,0010171,052710,아모텍,BUY,243,13530.0
+2026-12-22,09:32:04,hidden_stock_rotation_v2_c085,히든종목 순환매,0055943,354320,알멕,SELL,62,47250.0
