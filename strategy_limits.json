@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0",
   "total_capital_krw": 50000000,
-  "active_strategies_budget_krw": 50000000,
-  "reserve_slot_budget_krw": 0,
+  "active_strategies_budget_krw": 40000000,
+  "reserve_slot_budget_krw": 10000000,
   "fee_buffer_ratio": 0.995,
   "timezone": "Asia/Seoul",
   "strategies": {
@@ -39,6 +39,15 @@
     "hidden_stock_rotation_v2_c085": {
       "strategy_id": "hidden_stock_rotation_v2_c085",
       "strategy_name": "히든종목 순환매",
+      "strategy_budget": 0,
+      "max_positions": 0,
+      "per_stock_limit": 0,
+      "intraday_only": false,
+      "fee_buffer_ratio": 0.995
+    },
+    "default_new_strategy": {
+      "strategy_id": "default_new_strategy",
+      "strategy_name": "신규 전략",
       "strategy_budget": 10000000,
       "max_positions": 3,
       "per_stock_limit": 3300000,
@@ -51,15 +60,6 @@
       "strategy_budget": 10000000,
       "max_positions": 5,
       "per_stock_limit": 2000000,
-      "intraday_only": false,
-      "fee_buffer_ratio": 0.995
-    },
-    "default_new_strategy": {
-      "strategy_id": "default_new_strategy",
-      "strategy_name": "신규 전략",
-      "strategy_budget": 10000000,
-      "max_positions": 3,
-      "per_stock_limit": 3300000,
       "intraday_only": false,
       "fee_buffer_ratio": 0.995
     }

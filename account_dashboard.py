@@ -2604,12 +2604,19 @@ def collect_strategy_ledgers(
 
         is_connected = has_synced_ledger or has_positions_json or has_local_ledger or has_dashboard_feed
 
+        _lim_entry = (_LOADED_LIMITS.get("strategies") or {}).get(key)
+        _is_strat_active = (
+            alloc_cap > 0
+            and not (isinstance(_lim_entry, dict) and _lim_entry.get("enabled") is False)
+            and not (isinstance(_lim_entry, dict) and "max_positions" in _lim_entry and int(_lim_entry.get("max_positions") or 0) <= 0)
+        )
         strategies.append(
             {
                 "key": key,
                 "label": label,
                 "badge_cls": badge_cls,
                 "connected": is_connected,
+                "is_active": _is_strat_active,
                 "base_dir": str(base_dir) if (base_dir is not None and (has_positions_json or has_local_ledger or has_dashboard_feed)) else (str(synced_path) if has_synced_ledger else ""),
                 "allocated_capital_krw": alloc_cap,
                 "open_positions_count": len(open_map),
@@ -4345,7 +4352,18 @@ def render_dashboard_html(
         equity_history=equity_history,
     )
 
-    strat_cnt_label = f"{len(strat_list) if strat_list else len(STRATEGY_REGISTRY)}개 전략"
+    _raw_strat_list = list(strat_list or [])
+    strat_list = [
+        _st for _st in _raw_strat_list
+        if bool(_st.get("is_active", int(_st.get("allocated_capital_krw", 0)) > 0))
+        and int(_st.get("allocated_capital_krw", 0)) > 0
+    ]
+    _active_strat_keys = (
+        {str(_st["key"]) for _st in strat_list}
+        if _raw_strat_list
+        else {str(_s["key"]) for _s in STRATEGY_REGISTRY if int(_s.get("default_capital_krw", 0)) > 0}
+    )
+    strat_cnt_label = f"{len(strat_list) if strat_list else len(_active_strat_keys)}개 전략"
     # 0) 비인가 수동매매 감지 상단 경고 배너
     if has_unauthorized:
         unauth_banner_html = (
@@ -4506,6 +4524,8 @@ def render_dashboard_html(
         f"전체 <span class='f-cnt'>{completed_total_cnt}</span></button>"
     ]
     for skey, slbl, _ in STRATEGY_FILTER_SPECS:
+        if skey != UNAUTHORIZED_STRATEGY_KEY and skey not in _active_strat_keys:
+            continue
         scnt = int(completed_strat_counts.get(skey, 0))
         strat_filter_btns.append(
             f"<button type='button' class='filter-btn' data-filter-strategy='{esc(skey)}'>"
