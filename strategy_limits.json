@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0",
   "total_capital_krw": 50000000,
-  "active_strategies_budget_krw": 40000000,
-  "reserve_slot_budget_krw": 10000000,
+  "active_strategies_budget_krw": 50000000,
+  "reserve_slot_budget_krw": 0,
   "fee_buffer_ratio": 0.995,
   "timezone": "Asia/Seoul",
   "strategies": {
@@ -60,6 +60,15 @@
       "strategy_budget": 10000000,
       "max_positions": 5,
       "per_stock_limit": 2000000,
+      "intraday_only": false,
+      "fee_buffer_ratio": 0.995
+    },
+    "largecap_7signal_ensemble_v1": {
+      "strategy_id": "largecap_7signal_ensemble_v1",
+      "strategy_name": "대형주 7시그널",
+      "strategy_budget": 10000000,
+      "max_positions": 3,
+      "per_stock_limit": 3300000,
       "intraday_only": false,
       "fee_buffer_ratio": 0.995
     }

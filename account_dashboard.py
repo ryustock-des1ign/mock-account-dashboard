@@ -118,6 +118,15 @@ DEFAULT_STRATEGY_LIMITS: dict[str, Any] = {
             "intraday_only": False,
             "fee_buffer_ratio": 0.995,
         },
+        "largecap_7signal_ensemble_v1": {
+            "strategy_id": "largecap_7signal_ensemble_v1",
+            "strategy_name": "대형주 7시그널",
+            "strategy_budget": 10_000_000,
+            "max_positions": 3,
+            "per_stock_limit": 3_300_000,
+            "intraday_only": False,
+            "fee_buffer_ratio": 0.995,
+        },
         "default_new_strategy": {
             "strategy_id": "default_new_strategy",
             "strategy_name": "신규 전략",
@@ -240,6 +249,7 @@ GITHUB_SYNC_LEDGER_FILES: tuple[str, ...] = (
     "weekly_box_master.csv",
     "hidden_stock_rotation_v2_c085.csv",
     "daily_7signal_b2.csv",
+    "largecap_7signal_ensemble_v1.csv",
 )
 GITHUB_SYNC_TIMEOUT_SEC: float = 5.0
 UNAUTHORIZED_STRATEGY_KEY: str = "unauthorized"
@@ -349,6 +359,25 @@ STRATEGY_REGISTRY: tuple[dict[str, Any], ...] = (
         "daily_report_fmt": "reports/daily_7signal_trader_{ymd}.md",
         "dashboard_feed_file": None,
         "default_capital_krw": _strat_budget("daily_7signal_b2", 10_000_000),
+    },
+    {
+        "key": "largecap_7signal_ensemble_v1",
+        "label": "대형주 7시그널",
+        "default_condition": "대형주 W5d 3중첩+ (시총≥2조·종가≤50만·KOSPI>60MA·갭≤+3% · SL-12%/TP1+25% 50%/잔여60MA)",
+        "badge_cls": "pill-strat-largecap7",
+        "env_var": "LARGECAP_7SIGNAL_DIR",
+        "rel_candidates": ("../largecap_7signal_ensemble",),
+        "position_files": (
+            "logs/largecap_7signal_positions.json",
+            "outputs/dashboard_feed_largecap_7signal.json",
+        ),
+        "standard_ledger_file": "logs/largecap_7signal_ensemble_v1_ledger.csv",
+        "synced_ledger_file": "largecap_7signal_ensemble_v1.csv",
+        "order_log_glob": "logs/mock_orders_*.csv",
+        "extra_ledger_csv": "ledgers/largecap_7signal_ensemble_v1.csv",
+        "daily_report_fmt": "outputs/daily_{ymd}.md",
+        "dashboard_feed_file": "outputs/dashboard_feed_largecap_7signal.json",
+        "default_capital_krw": _strat_budget("largecap_7signal_ensemble_v1", 10_000_000),
     },
 )
 
@@ -5415,6 +5444,11 @@ def render_dashboard_html(
     background: #ECFEFF;
     color: #0E7490;
     border: 1px solid #A5F3FC;
+  }}
+  .pill-strat-largecap7 {{
+    background: #EEF2FF;
+    color: #3730A3;
+    border: 1px solid #C7D2FE;
   }}
   .pill-strat-unauthorized {{
     background: #FEF2F2;
