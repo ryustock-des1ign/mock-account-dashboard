@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0",
+  "strategy_id": "largecap_7signal_ensemble_v1",
+  "strategy_name": "대형주 7시그널",
+  "strategy_display_name": "대형주 7-Signal 앙상블 V1 (W5d)",
+  "mode": "DRY_RUN",
+  "updated_at_kst": "2026-12-23 18:28:51 KST",
+  "allocated_capital_krw": 10000000,
+  "max_positions": 3,
+  "per_stock_limit_krw": 3300000,
+  "open_positions_count": 0,
+  "invested_krw": 0,
+  "realized_pnl_krw": 0,
+  "unrealized_pnl_krw": 0,
+  "total_equity_krw": 10000000,
+  "cum_return_pct": 0.0,
+  "positions": []
+}
