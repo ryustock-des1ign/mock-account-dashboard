@@ -3,19 +3,19 @@
   "strategy_name": "심야의 히든종목 순환매 V2-C085",
   "short_name": "히든종목 순환매",
   "broker": "KIWOOM_PAPER_API",
-  "updated_at": "2026-12-22T15:45:42.129390+09:00",
-  "updated_at_kst": "2026-12-22 15:45:42 KST",
+  "updated_at": "2026-12-23T15:30:05.046824+09:00",
+  "updated_at_kst": "2026-12-23 15:30:05 KST",
   "budget": {
     "initial_capital_krw": 10000000,
     "per_stock_budget_krw": 3300000,
     "cash_krw": 6373557,
     "invested_krw": 3287790,
-    "total_equity_krw": 9508257
+    "total_equity_krw": 9600597
   },
   "kpi": {
-    "total_return_pct": -4.92,
+    "total_return_pct": -3.99,
     "realized_pnl_krw": -338653,
-    "unrealized_pnl_krw": -153090,
+    "unrealized_pnl_krw": -60750,
     "win_rate_pct": 0.0,
     "profit_factor": 0.0,
     "mdd_pct": -4.92,
@@ -32,30 +32,32 @@
       "entry_price": 13530,
       "initial_qty": 243,
       "remaining_qty": 243,
-      "current_price": 12900,
-      "peak_price": 13530,
-      "pnl_pct": -4.66,
-      "unrealized_pnl_krw": -153090,
+      "current_price": 13280,
+      "peak_price": 13560,
+      "pnl_pct": -1.85,
+      "unrealized_pnl_krw": -60750,
       "realized_pnl_krw": 0,
-      "initial_stop_price": 12170,
-      "active_stop_price": 12170,
-      "stop_price": 12170,
-      "tp1_price": 15550,
-      "tp1_qty": 85,
+      "initial_stop_price": 11600,
+      "active_stop_price": 11600,
+      "stop_price": 11600,
+      "tp1_price": 18300,
+      "tp1_qty": 243,
       "tp1_filled": false,
-      "tp2_price": 16770,
-      "tp2_qty": 85,
-      "tp2_filled": false,
-      "tp3_trailing_qty": 73,
-      "breakeven_price": 13600,
+      "tp2_price": 18300,
+      "tp2_qty": 0,
+      "tp2_filled": true,
+      "tp3_trailing_qty": 0,
+      "breakeven_price": 18300,
       "breakeven_locked": false,
-      "peak_trail_activate_price": 18260,
+      "peak_trail_activate_price": 99999999,
       "peak_trail_active": false,
       "peak_trailing_stop_price": null,
-      "holding_days": 1,
+      "holding_days": 2,
       "entry_reason": "히든 V2-C085 (P3 · T1_OPEN)",
       "status": "OPEN",
-      "tags": []
+      "tags": [
+        "WIND_DOWN_FIXED_SL_TP"
+      ]
     }
   ],
   "equity_curve": [
@@ -72,6 +74,13 @@
       "cash_krw": 6373557,
       "invested_krw": 3287790,
       "return_pct": -4.92
+    },
+    {
+      "date": "2026-12-23",
+      "equity_krw": 9600597,
+      "cash_krw": 6373557,
+      "invested_krw": 3287790,
+      "return_pct": -3.99
     }
   ],
   "recent_trades": [
