@@ -3,19 +3,19 @@
   "strategy_name": "심야의 히든종목 순환매 V2-C085",
   "short_name": "히든종목 순환매",
   "broker": "KIWOOM_PAPER_API",
-  "updated_at": "2026-12-23T15:30:05.046824+09:00",
-  "updated_at_kst": "2026-12-23 15:30:05 KST",
+  "updated_at": "2026-12-24T15:30:03.870254+09:00",
+  "updated_at_kst": "2026-12-24 15:30:03 KST",
   "budget": {
     "initial_capital_krw": 10000000,
     "per_stock_budget_krw": 3300000,
     "cash_krw": 6373557,
     "invested_krw": 3287790,
-    "total_equity_krw": 9600597
+    "total_equity_krw": 9666207
   },
   "kpi": {
-    "total_return_pct": -3.99,
+    "total_return_pct": -3.34,
     "realized_pnl_krw": -338653,
-    "unrealized_pnl_krw": -60750,
+    "unrealized_pnl_krw": 4860,
     "win_rate_pct": 0.0,
     "profit_factor": 0.0,
     "mdd_pct": -4.92,
@@ -32,10 +32,10 @@
       "entry_price": 13530,
       "initial_qty": 243,
       "remaining_qty": 243,
-      "current_price": 13280,
+      "current_price": 13550,
       "peak_price": 13560,
-      "pnl_pct": -1.85,
-      "unrealized_pnl_krw": -60750,
+      "pnl_pct": 0.15,
+      "unrealized_pnl_krw": 4860,
       "realized_pnl_krw": 0,
       "initial_stop_price": 11600,
       "active_stop_price": 11600,
@@ -52,7 +52,7 @@
       "peak_trail_activate_price": 99999999,
       "peak_trail_active": false,
       "peak_trailing_stop_price": null,
-      "holding_days": 2,
+      "holding_days": 3,
       "entry_reason": "히든 V2-C085 (P3 · T1_OPEN)",
       "status": "OPEN",
       "tags": [
@@ -81,6 +81,13 @@
       "cash_krw": 6373557,
       "invested_krw": 3287790,
       "return_pct": -3.99
+    },
+    {
+      "date": "2026-12-24",
+      "equity_krw": 9666207,
+      "cash_krw": 6373557,
+      "invested_krw": 3287790,
+      "return_pct": -3.34
     }
   ],
   "recent_trades": [
