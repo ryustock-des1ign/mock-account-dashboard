@@ -1,14 +1,41 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "2.0",
+  "policy_mode": "3group_cross_budget",
+  "legacy_10m_split_disabled": true,
   "total_capital_krw": 50000000,
-  "active_strategies_budget_krw": 49584000,
-  "reserve_slot_budget_krw": 416000,
+  "active_strategies_budget_krw": 50000000,
+  "reserve_slot_budget_krw": 0,
   "fee_buffer_ratio": 0.995,
   "timezone": "Asia/Seoul",
+  "position_sizing_policy": {
+    "timeframe_ranks": {
+      "weekly": 3,
+      "daily": 2,
+      "intraday_3m": 1
+    },
+    "solo_budget_krw": {
+      "weekly": 4000000,
+      "daily": 4000000,
+      "intraday_3m": 3000000
+    },
+    "cross_budget_krw": {
+      "weekly": 4000000,
+      "daily": 2000000,
+      "intraday_3m": 1000000
+    },
+    "max_groups_per_ticker": 2,
+    "max_notional_per_ticker_krw": 8000000,
+    "block_same_group_overlap": true,
+    "require_available_cash_ge_target": true
+  },
   "strategies": {
     "daily_rebound_3m_scanner": {
       "strategy_id": "daily_rebound_3m_scanner",
       "strategy_name": "3분봉 단타",
+      "timeframe_group": "intraday_3m",
+      "timeframe_rank": 1,
+      "solo_budget_krw": 3000000,
+      "cross_budget_krw": 1000000,
       "strategy_budget": 10000000,
       "max_positions": 3,
       "per_stock_limit": 3300000,
@@ -21,15 +48,23 @@
     "weekly_box_master": {
       "strategy_id": "weekly_box_master",
       "strategy_name": "주봉 마스터",
-      "strategy_budget": 9584000,
+      "timeframe_group": "weekly",
+      "timeframe_rank": 3,
+      "solo_budget_krw": 4000000,
+      "cross_budget_krw": 4000000,
+      "strategy_budget": 10000000,
       "max_positions": 2,
-      "per_stock_limit": 4792000,
+      "per_stock_limit": 5000000,
       "intraday_only": false,
       "fee_buffer_ratio": 0.995
     },
     "geobukseon_line": {
       "strategy_id": "geobukseon_line",
       "strategy_name": "거북선 라인",
+      "timeframe_group": "daily",
+      "timeframe_rank": 2,
+      "solo_budget_krw": 4000000,
+      "cross_budget_krw": 2000000,
       "strategy_budget": 10000000,
       "max_positions": 3,
       "per_stock_limit": 3300000,
@@ -39,24 +74,23 @@
     "hidden_stock_rotation_v2_c085": {
       "strategy_id": "hidden_stock_rotation_v2_c085",
       "strategy_name": "히든종목 순환매",
+      "timeframe_group": "daily",
+      "timeframe_rank": 2,
+      "solo_budget_krw": 4000000,
+      "cross_budget_krw": 2000000,
       "strategy_budget": 0,
       "max_positions": 0,
       "per_stock_limit": 0,
       "intraday_only": false,
       "fee_buffer_ratio": 0.995
     },
-    "default_new_strategy": {
-      "strategy_id": "default_new_strategy",
-      "strategy_name": "신규 전략",
-      "strategy_budget": 10000000,
-      "max_positions": 3,
-      "per_stock_limit": 3300000,
-      "intraday_only": false,
-      "fee_buffer_ratio": 0.995
-    },
     "daily_7signal_b2": {
       "strategy_id": "daily_7signal_b2",
       "strategy_name": "7시그널 B2",
+      "timeframe_group": "daily",
+      "timeframe_rank": 2,
+      "solo_budget_krw": 4000000,
+      "cross_budget_krw": 2000000,
       "strategy_budget": 10000000,
       "max_positions": 5,
       "per_stock_limit": 2000000,
@@ -66,6 +100,36 @@
     "largecap_7signal_ensemble_v1": {
       "strategy_id": "largecap_7signal_ensemble_v1",
       "strategy_name": "대형주 7시그널",
+      "timeframe_group": "daily",
+      "timeframe_rank": 2,
+      "solo_budget_krw": 4000000,
+      "cross_budget_krw": 2000000,
+      "strategy_budget": 10000000,
+      "max_positions": 3,
+      "per_stock_limit": 3300000,
+      "intraday_only": false,
+      "fee_buffer_ratio": 0.995
+    },
+    "box_accumulation_c3p3": {
+      "strategy_id": "box_accumulation_c3p3",
+      "strategy_name": "박스 매집돌파 C3-P3",
+      "timeframe_group": "daily",
+      "timeframe_rank": 2,
+      "solo_budget_krw": 4000000,
+      "cross_budget_krw": 2000000,
+      "strategy_budget": 24000000,
+      "max_positions": 6,
+      "per_stock_limit": 4000000,
+      "intraday_only": false,
+      "fee_buffer_ratio": 0.995
+    },
+    "default_new_strategy": {
+      "strategy_id": "default_new_strategy",
+      "strategy_name": "신규 전략",
+      "timeframe_group": "daily",
+      "timeframe_rank": 2,
+      "solo_budget_krw": 4000000,
+      "cross_budget_krw": 2000000,
       "strategy_budget": 10000000,
       "max_positions": 3,
       "per_stock_limit": 3300000,

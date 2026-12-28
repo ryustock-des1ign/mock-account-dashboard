@@ -1,0 +1,102 @@
+{
+  "schema_version": "2.0",
+  "generated_at_kst": "2026-12-28T15:25:02.702408+09:00",
+  "positions_by_ticker": {
+    "036460": {
+      "strategy_id": "daily_7signal_b2",
+      "strategy_name": "7시그널 B2",
+      "group": "daily",
+      "rank": 2,
+      "ticker": "036460",
+      "name": "한국가스공사",
+      "qty": 53,
+      "remaining_qty": 53,
+      "avg_entry_price": 36900.0,
+      "entry_price": 36900.0,
+      "entry_date": "2026-12-22",
+      "invested_krw": 1955700,
+      "absorbed_lots": [],
+      "contributing_groups": [
+        "daily"
+      ],
+      "exit_owner": "daily_7signal_b2",
+      "status": "OPEN"
+    },
+    "052710": {
+      "strategy_id": "hidden_stock_rotation_v2_c085",
+      "strategy_name": "히든종목 순환매",
+      "group": "daily",
+      "rank": 2,
+      "ticker": "052710",
+      "name": "아모텍",
+      "qty": 243,
+      "remaining_qty": 243,
+      "avg_entry_price": 13530.0,
+      "entry_price": 13530.0,
+      "entry_date": "2026-12-22",
+      "invested_krw": 3287790,
+      "absorbed_lots": [],
+      "contributing_groups": [
+        "daily"
+      ],
+      "exit_owner": "hidden_stock_rotation_v2_c085",
+      "status": "OPEN"
+    }
+  },
+  "positions_by_owner": {
+    "weekly_box_master": {},
+    "daily_7signal_b2": {
+      "036460": {
+        "strategy_id": "daily_7signal_b2",
+        "strategy_name": "7시그널 B2",
+        "group": "daily",
+        "rank": 2,
+        "ticker": "036460",
+        "name": "한국가스공사",
+        "qty": 53,
+        "remaining_qty": 53,
+        "avg_entry_price": 36900.0,
+        "entry_price": 36900.0,
+        "entry_date": "2026-12-22",
+        "invested_krw": 1955700,
+        "absorbed_lots": [],
+        "contributing_groups": [
+          "daily"
+        ],
+        "exit_owner": "daily_7signal_b2",
+        "status": "OPEN"
+      }
+    },
+    "geobukseon_line": {},
+    "hidden_stock_rotation_v2_c085": {
+      "052710": {
+        "strategy_id": "hidden_stock_rotation_v2_c085",
+        "strategy_name": "히든종목 순환매",
+        "group": "daily",
+        "rank": 2,
+        "ticker": "052710",
+        "name": "아모텍",
+        "qty": 243,
+        "remaining_qty": 243,
+        "avg_entry_price": 13530.0,
+        "entry_price": 13530.0,
+        "entry_date": "2026-12-22",
+        "invested_krw": 3287790,
+        "absorbed_lots": [],
+        "contributing_groups": [
+          "daily"
+        ],
+        "exit_owner": "hidden_stock_rotation_v2_c085",
+        "status": "OPEN"
+      }
+    },
+    "largecap_7signal_ensemble_v1": {},
+    "box_accumulation_c3p3": {},
+    "daily_rebound_3m_scanner": {}
+  },
+  "total_qty_by_ticker": {
+    "036460": 53,
+    "052710": 243
+  },
+  "promoted_or_absorbed_records": []
+}

@@ -127,6 +127,15 @@ DEFAULT_STRATEGY_LIMITS: dict[str, Any] = {
             "intraday_only": False,
             "fee_buffer_ratio": 0.995,
         },
+        "box_accumulation_c3p3": {
+            "strategy_id": "box_accumulation_c3p3",
+            "strategy_name": "박스 매집돌파 C3-P3",
+            "strategy_budget": 24_000_000,
+            "max_positions": 6,
+            "per_stock_limit": 4_000_000,
+            "intraday_only": False,
+            "fee_buffer_ratio": 0.995,
+        },
         "default_new_strategy": {
             "strategy_id": "default_new_strategy",
             "strategy_name": "신규 전략",
@@ -250,6 +259,7 @@ GITHUB_SYNC_LEDGER_FILES: tuple[str, ...] = (
     "hidden_stock_rotation_v2_c085.csv",
     "daily_7signal_b2.csv",
     "largecap_7signal_ensemble_v1.csv",
+    "box_accumulation_c3p3.csv",
 )
 GITHUB_SYNC_TIMEOUT_SEC: float = 5.0
 UNAUTHORIZED_STRATEGY_KEY: str = "unauthorized"
@@ -378,6 +388,22 @@ STRATEGY_REGISTRY: tuple[dict[str, Any], ...] = (
         "daily_report_fmt": "outputs/daily_{ymd}.md",
         "dashboard_feed_file": "outputs/dashboard_feed_largecap_7signal.json",
         "default_capital_krw": _strat_budget("largecap_7signal_ensemble_v1", 10_000_000),
+    },
+    {
+        "key": "box_accumulation_c3p3",
+        "label": "박스 매집돌파 C3-P3",
+        "default_condition": "박스 매집돌파 C3-P3 (400만/200만 · L_box 손절 · +20% 50%→본절/MA20 · 60일)",
+        "badge_cls": "pill-strat-boxc3p3",
+        "env_var": "BOX_ACCUMULATION_DIR",
+        "rel_candidates": ("../box_accumulation_breakout",),
+        "position_files": ("pilot/state/c3p3_ledger.json",),
+        "standard_ledger_file": "pilot/logs/box_accumulation_c3p3_ledger.csv",
+        "synced_ledger_file": "box_accumulation_c3p3.csv",
+        "order_log_glob": "pilot/state/trades.csv",
+        "extra_ledger_csv": None,
+        "daily_report_fmt": None,
+        "dashboard_feed_file": None,
+        "default_capital_krw": _strat_budget("box_accumulation_c3p3", 24_000_000),
     },
 )
 
@@ -1698,9 +1724,11 @@ def _resolve_strategy_base_dir(
     override_dirs: dict[str, Path | str] | None = None,
 ) -> Path | None:
     key = str(spec["key"])
-    if override_dirs and key in override_dirs and override_dirs[key] is not None:
-        p = Path(override_dirs[key])
-        return p if p.exists() else None
+    if override_dirs is not None:
+        if key in override_dirs and override_dirs[key] is not None:
+            p = Path(override_dirs[key])
+            return p if p.exists() else None
+        return None
 
     env_var = str(spec.get("env_var") or "")
     if env_var:
@@ -1747,11 +1775,16 @@ def _parse_positions_json(path: Path) -> tuple[dict[str, dict[str, Any]], dict[s
     pos_raw = raw.get("open_positions") if raw.get("open_positions") is not None else raw.get("positions")
     open_map: dict[str, dict[str, Any]] = {}
     price_meta: dict[str, dict[str, Any]] = {}
+    promoted_or_absorbed: set[str] = set()
 
     def _collect_item(item: dict[str, Any], tk_fallback: str = "", *, force_closed: bool = False) -> None:
         tk = _normalize_ticker(item.get("ticker") or item.get("code") or tk_fallback)
         if not tk:
             return
+        status = str(item.get("status") or "OPEN").upper()
+        closed_rsn = str(item.get("closed_reason") or item.get("exit_reason") or "").upper()
+        if status in ("PROMOTED", "ABSORBED") or closed_rsn.startswith(("PROMOTED_TO_", "ABSORBED_BY_")):
+            promoted_or_absorbed.add(tk)
         tp_px = _extract_positive_price(item, _TARGET_PRICE_KEYS)
         sl_px = _extract_positive_price(item, _STOP_PRICE_KEYS)
         reason_txt = _extract_meaningful_reason(item)
@@ -1767,15 +1800,16 @@ def _parse_positions_json(path: Path) -> tuple[dict[str, dict[str, Any]], dict[s
 
         if force_closed:
             return
-        status = str(item.get("status") or "OPEN").upper()
         qty = int(round(float(item.get("remaining_qty", item.get("qty", 0)) or 0)))
-        if status in ("CLOSED", "EXITED") or qty <= 0:
+        if status in ("CLOSED", "EXITED", "PROMOTED", "ABSORBED") or closed_rsn.startswith(("PROMOTED_TO_", "ABSORBED_BY_")) or qty <= 0:
             return
         open_map[tk] = {
             "ticker": tk,
             "name": str(item.get("name") or tk).strip(),
             "qty": qty,
-            "entry_price": float(item.get("entry_price", item.get("buy_price", item.get("avg_price", 0.0))) or 0.0),
+            "entry_price": float(
+                item.get("avg_entry_price", item.get("entry_price", item.get("buy_price", item.get("avg_price", 0.0)))) or 0.0
+            ),
             "entry_date": str(item.get("entry_date") or "").strip(),
             "entry_time": str(item.get("entry_time") or "").strip(),
             "track": str(item.get("track") or item.get("strategy") or "").strip(),
@@ -1806,18 +1840,20 @@ def _parse_positions_json(path: Path) -> tuple[dict[str, dict[str, Any]], dict[s
             if isinstance(item, dict):
                 _collect_item(item)
 
-    closed_raw = raw.get("closed_positions")
-    if isinstance(closed_raw, list):
-        for item in closed_raw:
-            if isinstance(item, dict):
-                _collect_item(item, force_closed=True)
-    elif isinstance(closed_raw, dict):
-        for tk_key, item in closed_raw.items():
-            if isinstance(item, dict):
-                _collect_item(item, tk_fallback=str(tk_key), force_closed=True)
+    for closed_key in ("closed_positions", "promoted_positions", "closed_trades"):
+        closed_raw = raw.get(closed_key)
+        if isinstance(closed_raw, list):
+            for item in closed_raw:
+                if isinstance(item, dict):
+                    _collect_item(item, force_closed=True)
+        elif isinstance(closed_raw, dict):
+            for tk_key, item in closed_raw.items():
+                if isinstance(item, dict):
+                    _collect_item(item, tk_fallback=str(tk_key), force_closed=True)
 
     meta_out = dict(raw)
     meta_out["_parsed_price_meta"] = price_meta
+    meta_out["_promoted_or_absorbed_tickers"] = sorted(promoted_or_absorbed)
     return open_map, meta_out
 
 
@@ -2468,6 +2504,20 @@ def collect_strategy_ledgers(
         # If positions.json is unavailable (e.g. GitHub Actions with synced ledger), derive open positions from ledger.
         # When both a stale local positions.json and a populated GitHub synced ledger exist, reconcile open positions
         # from the synced ledger so GCP VM trades are always reflected locally.
+        # Exclude tickers that were PROMOTED or ABSORBED so CSV replay never resurrects ghost shares
+        promoted_tickers_set = {
+            _normalize_ticker(t) for t in (ledger_meta.get("_promoted_or_absorbed_tickers") or []) if t
+        }
+        unified_path = synced_dir / "unified_open_positions.json"
+        unified_by_ticker: dict[str, dict[str, Any]] = {}
+        if unified_path.exists():
+            try:
+                u_raw = json.loads(unified_path.read_text(encoding="utf-8"))
+                if isinstance(u_raw, dict) and isinstance(u_raw.get("positions_by_ticker"), dict):
+                    unified_by_ticker = u_raw["positions_by_ticker"]
+            except Exception:
+                unified_by_ticker = {}
+
         if not has_positions_json and strat_rows:
             open_map = _derive_open_positions_from_trades(strat_rows)
         elif has_synced_ledger and synced_strat_rows:
@@ -2478,9 +2528,13 @@ def collect_strategy_ledgers(
                 if not r.get("is_blocked") and r.get("side") == "BUY" and r.get("ticker")
             }
             for tk_d, pos_d in derived_open.items():
+                if tk_d in promoted_tickers_set:
+                    continue
+                if tk_d in unified_by_ticker and unified_by_ticker[tk_d].get("exit_owner") != key:
+                    continue
                 if tk_d not in open_map:
                     open_map[tk_d] = pos_d
-                elif tk_d in synced_buy_tickers:
+                elif tk_d in synced_buy_tickers and tk_d not in unified_by_ticker:
                     merged_pos = dict(open_map[tk_d])
                     merged_pos["qty"] = pos_d["qty"]
                     if pos_d.get("entry_price"):
@@ -2489,6 +2543,21 @@ def collect_strategy_ledgers(
             for tk_o in list(open_map.keys()):
                 if tk_o in synced_buy_tickers and tk_o not in derived_open:
                     open_map.pop(tk_o, None)
+
+        # Final anti-double-counting filter: enforce unified ownership & strip promoted/absorbed
+        for tk_p in list(open_map.keys()):
+            if tk_p in promoted_tickers_set:
+                open_map.pop(tk_p, None)
+            elif tk_p in unified_by_ticker:
+                u_pos = unified_by_ticker[tk_p]
+                if u_pos.get("exit_owner") != key:
+                    open_map.pop(tk_p, None)
+                else:
+                    merged_pos = dict(open_map[tk_p])
+                    merged_pos["qty"] = int(u_pos.get("qty", merged_pos["qty"]))
+                    if u_pos.get("avg_entry_price"):
+                        merged_pos["entry_price"] = float(u_pos["avg_entry_price"])
+                    open_map[tk_p] = merged_pos
 
         strategy_open_positions[key] = dict(open_map)
 
