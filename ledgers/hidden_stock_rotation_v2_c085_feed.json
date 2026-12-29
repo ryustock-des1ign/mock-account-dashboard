@@ -3,63 +3,27 @@
   "strategy_name": "심야의 히든종목 순환매 V2-C085",
   "short_name": "히든종목 순환매",
   "broker": "KIWOOM_PAPER_API",
-  "updated_at": "2026-12-24T15:30:03.870254+09:00",
-  "updated_at_kst": "2026-12-24 15:30:03 KST",
+  "updated_at": "2026-12-29T15:30:16.493060+09:00",
+  "updated_at_kst": "2026-12-29 15:30:16 KST",
   "budget": {
     "initial_capital_krw": 10000000,
     "per_stock_budget_krw": 3300000,
-    "cash_krw": 6373557,
-    "invested_krw": 3287790,
-    "total_equity_krw": 9666207
+    "cash_krw": 9411933,
+    "invested_krw": 0,
+    "total_equity_krw": 9411933
   },
   "kpi": {
-    "total_return_pct": -3.34,
-    "realized_pnl_krw": -338653,
-    "unrealized_pnl_krw": 4860,
+    "total_return_pct": -5.88,
+    "realized_pnl_krw": -588067,
+    "unrealized_pnl_krw": 0,
     "win_rate_pct": 0.0,
     "profit_factor": 0.0,
-    "mdd_pct": -4.92,
-    "closed_trades": 1,
-    "open_positions_count": 1,
+    "mdd_pct": -5.88,
+    "closed_trades": 2,
+    "open_positions_count": 0,
     "market_regime": "BULL_STABLE"
   },
-  "open_positions": [
-    {
-      "ticker": "052710",
-      "name": "아모텍",
-      "entry_date": "2026-12-22",
-      "entry_time": "09:00:42",
-      "entry_price": 13530,
-      "initial_qty": 243,
-      "remaining_qty": 243,
-      "current_price": 13550,
-      "peak_price": 13560,
-      "pnl_pct": 0.15,
-      "unrealized_pnl_krw": 4860,
-      "realized_pnl_krw": 0,
-      "initial_stop_price": 11600,
-      "active_stop_price": 11600,
-      "stop_price": 11600,
-      "tp1_price": 18300,
-      "tp1_qty": 243,
-      "tp1_filled": false,
-      "tp2_price": 18300,
-      "tp2_qty": 0,
-      "tp2_filled": true,
-      "tp3_trailing_qty": 0,
-      "breakeven_price": 18300,
-      "breakeven_locked": false,
-      "peak_trail_activate_price": 99999999,
-      "peak_trail_active": false,
-      "peak_trailing_stop_price": null,
-      "holding_days": 3,
-      "entry_reason": "히든 V2-C085 (P3 · T1_OPEN)",
-      "status": "OPEN",
-      "tags": [
-        "WIND_DOWN_FIXED_SL_TP"
-      ]
-    }
-  ],
+  "open_positions": [],
   "equity_curve": [
     {
       "date": "2026-12-21",
@@ -88,6 +52,13 @@
       "cash_krw": 6373557,
       "invested_krw": 3287790,
       "return_pct": -3.34
+    },
+    {
+      "date": "2026-12-29",
+      "equity_krw": 9411933,
+      "cash_krw": 9411933,
+      "invested_krw": 0,
+      "return_pct": -5.88
     }
   ],
   "recent_trades": [
@@ -104,6 +75,20 @@
       "realized_pnl_krw": -338653,
       "realized_pnl_pct": -10.4,
       "ord_no": "0055943"
+    },
+    {
+      "date": "2026-12-29",
+      "time": "15:20:16",
+      "ticker": "052710",
+      "name": "아모텍",
+      "event_type": "TRAILING_STOP_MA20",
+      "side": "SELL",
+      "qty": 243,
+      "entry_price": 13530,
+      "exit_price": 12560,
+      "realized_pnl_krw": -249414,
+      "realized_pnl_pct": -7.59,
+      "ord_no": "0247783"
     }
   ],
   "closed_positions": [
@@ -121,6 +106,23 @@
       "exit_reason": "STOP_LOSS",
       "tp1_filled": false,
       "tp2_filled": false,
+      "breakeven_locked": false,
+      "peak_trail_active": false
+    },
+    {
+      "ticker": "052710",
+      "name": "아모텍",
+      "entry_date": "2026-12-22",
+      "exit_date": "2026-12-29",
+      "entry_price": 13530,
+      "exit_price": 12560,
+      "initial_qty": 243,
+      "holding_days": 4,
+      "realized_pnl_krw": -249414,
+      "net_return_pct": -7.59,
+      "exit_reason": "TRAILING_STOP_MA20",
+      "tp1_filled": false,
+      "tp2_filled": true,
       "breakeven_locked": false,
       "peak_trail_active": false
     }
