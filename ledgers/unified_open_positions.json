@@ -1,6 +1,6 @@
 {
   "schema_version": "2.0",
-  "generated_at_kst": "2026-12-28T15:25:02.702408+09:00",
+  "generated_at_kst": "2026-12-29T15:25:02.835579+09:00",
   "positions_by_ticker": {
     "036460": {
       "strategy_id": "daily_7signal_b2",
@@ -22,24 +22,124 @@
       "exit_owner": "daily_7signal_b2",
       "status": "OPEN"
     },
-    "052710": {
-      "strategy_id": "hidden_stock_rotation_v2_c085",
-      "strategy_name": "히든종목 순환매",
+    "038290": {
+      "strategy_id": "geobukseon_line",
+      "strategy_name": "거북선 라인",
       "group": "daily",
       "rank": 2,
-      "ticker": "052710",
-      "name": "아모텍",
-      "qty": 243,
-      "remaining_qty": 243,
-      "avg_entry_price": 13530.0,
-      "entry_price": 13530.0,
-      "entry_date": "2026-12-22",
-      "invested_krw": 3287790,
+      "ticker": "038290",
+      "name": "마크로젠",
+      "qty": 149,
+      "remaining_qty": 149,
+      "avg_entry_price": 26600.0,
+      "entry_price": 26600.0,
+      "entry_date": "2026-12-29",
+      "invested_krw": 3963400,
       "absorbed_lots": [],
       "contributing_groups": [
         "daily"
       ],
-      "exit_owner": "hidden_stock_rotation_v2_c085",
+      "exit_owner": "geobukseon_line",
+      "status": "OPEN"
+    },
+    "138080": {
+      "strategy_id": "geobukseon_line",
+      "strategy_name": "거북선 라인",
+      "group": "daily",
+      "rank": 2,
+      "ticker": "138080",
+      "name": "오이솔루션",
+      "qty": 130,
+      "remaining_qty": 130,
+      "avg_entry_price": 30600.0,
+      "entry_price": 30600.0,
+      "entry_date": "2026-12-29",
+      "invested_krw": 3978000,
+      "absorbed_lots": [],
+      "contributing_groups": [
+        "daily"
+      ],
+      "exit_owner": "geobukseon_line",
+      "status": "OPEN"
+    },
+    "140410": {
+      "strategy_id": "geobukseon_line",
+      "strategy_name": "거북선 라인",
+      "group": "daily",
+      "rank": 2,
+      "ticker": "140410",
+      "name": "메지온",
+      "qty": 51,
+      "remaining_qty": 51,
+      "avg_entry_price": 77900.0,
+      "entry_price": 77900.0,
+      "entry_date": "2026-12-29",
+      "invested_krw": 3972900,
+      "absorbed_lots": [],
+      "contributing_groups": [
+        "daily"
+      ],
+      "exit_owner": "geobukseon_line",
+      "status": "OPEN"
+    },
+    "195940": {
+      "strategy_id": "daily_7signal_b2",
+      "strategy_name": "7시그널 B2",
+      "group": "daily",
+      "rank": 2,
+      "ticker": "195940",
+      "name": "HK이노엔",
+      "qty": 90,
+      "remaining_qty": 90,
+      "avg_entry_price": 43850.0,
+      "entry_price": 43850.0,
+      "entry_date": "2026-12-29",
+      "invested_krw": 3946500,
+      "absorbed_lots": [],
+      "contributing_groups": [
+        "daily"
+      ],
+      "exit_owner": "daily_7signal_b2",
+      "status": "OPEN"
+    },
+    "475400": {
+      "strategy_id": "geobukseon_line",
+      "strategy_name": "거북선 라인",
+      "group": "daily",
+      "rank": 2,
+      "ticker": "475400",
+      "name": "씨메스로보틱스",
+      "qty": 141,
+      "remaining_qty": 141,
+      "avg_entry_price": 28050.0,
+      "entry_price": 28050.0,
+      "entry_date": "2026-12-29",
+      "invested_krw": 3955050,
+      "absorbed_lots": [],
+      "contributing_groups": [
+        "daily"
+      ],
+      "exit_owner": "geobukseon_line",
+      "status": "OPEN"
+    },
+    "486990": {
+      "strategy_id": "geobukseon_line",
+      "strategy_name": "거북선 라인",
+      "group": "daily",
+      "rank": 2,
+      "ticker": "486990",
+      "name": "노타",
+      "qty": 173,
+      "remaining_qty": 173,
+      "avg_entry_price": 22950.0,
+      "entry_price": 22950.0,
+      "entry_date": "2026-12-29",
+      "invested_krw": 3970350,
+      "absorbed_lots": [],
+      "contributing_groups": [
+        "daily"
+      ],
+      "exit_owner": "geobukseon_line",
       "status": "OPEN"
     }
   },
@@ -65,38 +165,143 @@
         ],
         "exit_owner": "daily_7signal_b2",
         "status": "OPEN"
-      }
-    },
-    "geobukseon_line": {},
-    "hidden_stock_rotation_v2_c085": {
-      "052710": {
-        "strategy_id": "hidden_stock_rotation_v2_c085",
-        "strategy_name": "히든종목 순환매",
+      },
+      "195940": {
+        "strategy_id": "daily_7signal_b2",
+        "strategy_name": "7시그널 B2",
         "group": "daily",
         "rank": 2,
-        "ticker": "052710",
-        "name": "아모텍",
-        "qty": 243,
-        "remaining_qty": 243,
-        "avg_entry_price": 13530.0,
-        "entry_price": 13530.0,
-        "entry_date": "2026-12-22",
-        "invested_krw": 3287790,
+        "ticker": "195940",
+        "name": "HK이노엔",
+        "qty": 90,
+        "remaining_qty": 90,
+        "avg_entry_price": 43850.0,
+        "entry_price": 43850.0,
+        "entry_date": "2026-12-29",
+        "invested_krw": 3946500,
         "absorbed_lots": [],
         "contributing_groups": [
           "daily"
         ],
-        "exit_owner": "hidden_stock_rotation_v2_c085",
+        "exit_owner": "daily_7signal_b2",
         "status": "OPEN"
       }
     },
+    "geobukseon_line": {
+      "038290": {
+        "strategy_id": "geobukseon_line",
+        "strategy_name": "거북선 라인",
+        "group": "daily",
+        "rank": 2,
+        "ticker": "038290",
+        "name": "마크로젠",
+        "qty": 149,
+        "remaining_qty": 149,
+        "avg_entry_price": 26600.0,
+        "entry_price": 26600.0,
+        "entry_date": "2026-12-29",
+        "invested_krw": 3963400,
+        "absorbed_lots": [],
+        "contributing_groups": [
+          "daily"
+        ],
+        "exit_owner": "geobukseon_line",
+        "status": "OPEN"
+      },
+      "138080": {
+        "strategy_id": "geobukseon_line",
+        "strategy_name": "거북선 라인",
+        "group": "daily",
+        "rank": 2,
+        "ticker": "138080",
+        "name": "오이솔루션",
+        "qty": 130,
+        "remaining_qty": 130,
+        "avg_entry_price": 30600.0,
+        "entry_price": 30600.0,
+        "entry_date": "2026-12-29",
+        "invested_krw": 3978000,
+        "absorbed_lots": [],
+        "contributing_groups": [
+          "daily"
+        ],
+        "exit_owner": "geobukseon_line",
+        "status": "OPEN"
+      },
+      "140410": {
+        "strategy_id": "geobukseon_line",
+        "strategy_name": "거북선 라인",
+        "group": "daily",
+        "rank": 2,
+        "ticker": "140410",
+        "name": "메지온",
+        "qty": 51,
+        "remaining_qty": 51,
+        "avg_entry_price": 77900.0,
+        "entry_price": 77900.0,
+        "entry_date": "2026-12-29",
+        "invested_krw": 3972900,
+        "absorbed_lots": [],
+        "contributing_groups": [
+          "daily"
+        ],
+        "exit_owner": "geobukseon_line",
+        "status": "OPEN"
+      },
+      "475400": {
+        "strategy_id": "geobukseon_line",
+        "strategy_name": "거북선 라인",
+        "group": "daily",
+        "rank": 2,
+        "ticker": "475400",
+        "name": "씨메스로보틱스",
+        "qty": 141,
+        "remaining_qty": 141,
+        "avg_entry_price": 28050.0,
+        "entry_price": 28050.0,
+        "entry_date": "2026-12-29",
+        "invested_krw": 3955050,
+        "absorbed_lots": [],
+        "contributing_groups": [
+          "daily"
+        ],
+        "exit_owner": "geobukseon_line",
+        "status": "OPEN"
+      },
+      "486990": {
+        "strategy_id": "geobukseon_line",
+        "strategy_name": "거북선 라인",
+        "group": "daily",
+        "rank": 2,
+        "ticker": "486990",
+        "name": "노타",
+        "qty": 173,
+        "remaining_qty": 173,
+        "avg_entry_price": 22950.0,
+        "entry_price": 22950.0,
+        "entry_date": "2026-12-29",
+        "invested_krw": 3970350,
+        "absorbed_lots": [],
+        "contributing_groups": [
+          "daily"
+        ],
+        "exit_owner": "geobukseon_line",
+        "status": "OPEN"
+      }
+    },
+    "hidden_stock_rotation_v2_c085": {},
     "largecap_7signal_ensemble_v1": {},
     "box_accumulation_c3p3": {},
     "daily_rebound_3m_scanner": {}
   },
   "total_qty_by_ticker": {
     "036460": 53,
-    "052710": 243
+    "038290": 149,
+    "138080": 130,
+    "140410": 51,
+    "195940": 90,
+    "475400": 141,
+    "486990": 173
   },
   "promoted_or_absorbed_records": []
 }
