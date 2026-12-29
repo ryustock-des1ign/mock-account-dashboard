@@ -978,7 +978,8 @@ class KiwoomMockReadOnlyClient:
 
         token_refreshed = False
         last_err: Exception | None = None
-        for attempt in range(self.retry_max_attempts):
+        attempt = 0
+        while attempt < self.retry_max_attempts:
             token = self.get_access_token()
             headers = {
                 "Content-Type": "application/json;charset=UTF-8",
@@ -1000,6 +1001,7 @@ class KiwoomMockReadOnlyClient:
                 self._log_api("WARN", f"TR {api_id} 네트워크 오류 (시도 {attempt + 1}): {exc}")
                 if attempt + 1 < self.retry_max_attempts:
                     self._sleep(self.retry_backoff_sec * (2**attempt))
+                    attempt += 1
                     continue
                 raise KiwoomReadOnlyApiError(f"키움 TR({api_id}) 네트워크 오류: {exc}") from exc
 
@@ -1014,6 +1016,7 @@ class KiwoomMockReadOnlyClient:
                 self._log_api("WARN", f"TR {api_id} HTTP {resp.status_code} (시도 {attempt + 1})")
                 if attempt + 1 < self.retry_max_attempts:
                     self._sleep(self.retry_backoff_sec * (2**attempt))
+                    attempt += 1
                     continue
                 raise KiwoomReadOnlyApiError(f"키움 TR({api_id}) 재시도 초과: HTTP {resp.status_code}")
 
@@ -1032,6 +1035,11 @@ class KiwoomMockReadOnlyClient:
             ret_code = data.get("return_code")
             if ret_code is not None and str(ret_code).strip() not in ("0", "0000", ""):
                 msg = str(data.get("return_msg") or data.get("message") or "")
+                if not token_refreshed and ("8005" in msg or "Token이 유효하지" in msg):
+                    token_refreshed = True
+                    self._log_api("WARN", f"TR {api_id} 토큰 무효(8005) -> OAuth 토큰 강제 재발급 후 재시도")
+                    self.get_access_token(force_refresh=True)
+                    continue
                 self._log_api("ERROR", f"TR {api_id} 오류(code={ret_code}): {msg}")
                 raise KiwoomReadOnlyApiError(f"키움 TR({api_id}) 오류(code={ret_code}): {msg}")
 
