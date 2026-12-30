@@ -1,6 +1,6 @@
 {
   "schema_version": "2.0",
-  "generated_at_kst": "2026-12-29T15:25:02.835579+09:00",
+  "generated_at_kst": "2026-12-30T15:25:03.211706+09:00",
   "positions_by_ticker": {
     "036460": {
       "strategy_id": "daily_7signal_b2",
@@ -115,26 +115,6 @@
       "entry_price": 28050.0,
       "entry_date": "2026-12-29",
       "invested_krw": 3955050,
-      "absorbed_lots": [],
-      "contributing_groups": [
-        "daily"
-      ],
-      "exit_owner": "geobukseon_line",
-      "status": "OPEN"
-    },
-    "486990": {
-      "strategy_id": "geobukseon_line",
-      "strategy_name": "거북선 라인",
-      "group": "daily",
-      "rank": 2,
-      "ticker": "486990",
-      "name": "노타",
-      "qty": 173,
-      "remaining_qty": 173,
-      "avg_entry_price": 22950.0,
-      "entry_price": 22950.0,
-      "entry_date": "2026-12-29",
-      "invested_krw": 3970350,
       "absorbed_lots": [],
       "contributing_groups": [
         "daily"
@@ -267,26 +247,6 @@
         ],
         "exit_owner": "geobukseon_line",
         "status": "OPEN"
-      },
-      "486990": {
-        "strategy_id": "geobukseon_line",
-        "strategy_name": "거북선 라인",
-        "group": "daily",
-        "rank": 2,
-        "ticker": "486990",
-        "name": "노타",
-        "qty": 173,
-        "remaining_qty": 173,
-        "avg_entry_price": 22950.0,
-        "entry_price": 22950.0,
-        "entry_date": "2026-12-29",
-        "invested_krw": 3970350,
-        "absorbed_lots": [],
-        "contributing_groups": [
-          "daily"
-        ],
-        "exit_owner": "geobukseon_line",
-        "status": "OPEN"
       }
     },
     "hidden_stock_rotation_v2_c085": {},
@@ -300,8 +260,7 @@
     "138080": 130,
     "140410": 51,
     "195940": 90,
-    "475400": 141,
-    "486990": 173
+    "475400": 141
   },
   "promoted_or_absorbed_records": []
 }
