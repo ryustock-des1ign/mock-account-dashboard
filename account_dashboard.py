@@ -136,6 +136,18 @@ DEFAULT_STRATEGY_LIMITS: dict[str, Any] = {
             "intraday_only": False,
             "fee_buffer_ratio": 0.995,
         },
+        "geobukseon_scalping": {
+            "strategy_id": "geobukseon_scalping",
+            "strategy_name": "거북선 단타",
+            "strategy_budget": 10_000_000,
+            "max_positions": 3,
+            "per_stock_limit": 2_000_000,
+            "intraday_only": True,
+            "buy_cutoff_time": "14:50",
+            "force_sell_time": "15:15",
+            "final_verify_time": "15:18",
+            "fee_buffer_ratio": 0.995,
+        },
         "default_new_strategy": {
             "strategy_id": "default_new_strategy",
             "strategy_name": "신규 전략",
@@ -260,6 +272,7 @@ GITHUB_SYNC_LEDGER_FILES: tuple[str, ...] = (
     "daily_7signal_b2.csv",
     "largecap_7signal_ensemble_v1.csv",
     "box_accumulation_c3p3.csv",
+    "geobukseon_scalping.csv",
 )
 GITHUB_SYNC_TIMEOUT_SEC: float = 5.0
 UNAUTHORIZED_STRATEGY_KEY: str = "unauthorized"
@@ -404,6 +417,22 @@ STRATEGY_REGISTRY: tuple[dict[str, Any], ...] = (
         "daily_report_fmt": None,
         "dashboard_feed_file": None,
         "default_capital_krw": _strat_budget("box_accumulation_c3p3", 24_000_000),
+    },
+    {
+        "key": "geobukseon_scalping",
+        "label": "거북선 단타",
+        "default_condition": "거북선 단타 (v3_turtle 안착·시가양봉·100억+ · 09:03~10:30/13:30~14:50 · TP1+3.5% 50%/TP2+6.5%/TR-1.5%/SL-3.0%/TC45m/15:15)",
+        "badge_cls": "pill-strat-geobukscalp",
+        "env_var": "GEOBUKSEON_SCALPING_DIR",
+        "rel_candidates": ("../geobukseon_scalping",),
+        "position_files": (),
+        "standard_ledger_file": "data/logs/geobukseon_scalping_ledger.csv",
+        "synced_ledger_file": "geobukseon_scalping.csv",
+        "order_log_glob": "data/logs/trades_*.csv",
+        "extra_ledger_csv": None,
+        "daily_report_fmt": None,
+        "dashboard_feed_file": None,
+        "default_capital_krw": _strat_budget("geobukseon_scalping", 10_000_000),
     },
 )
 
@@ -2034,6 +2063,9 @@ def _parse_strategy_order_csv(
                 pnl_krw = float(pnl_krw_raw) if pnl_krw_raw else None
                 pnl_pct = float(pnl_pct_raw) if pnl_pct_raw else None
                 status = str(raw.get("status") or "").strip()
+                ord_no_val = str(raw.get("order_no") or raw.get("ord_no") or "").strip()
+                if status.upper() == "PAPER_FILLED" or ord_no_val.upper().startswith(("PB-", "PS-", "DRY-")):
+                    continue
                 tp_px = _extract_positive_price(raw, _TARGET_PRICE_KEYS)
                 sl_px = _extract_positive_price(raw, _STOP_PRICE_KEYS)
                 out.append(
@@ -2043,7 +2075,7 @@ def _parse_strategy_order_csv(
                         "badge_cls": badge_cls,
                         "date": td,
                         "exec_time": exec_tm,
-                        "ord_no": str(raw.get("order_no") or raw.get("ord_no") or "").strip(),
+                        "ord_no": ord_no_val,
                         "ticker": tk,
                         "name": str(raw.get("name") or tk).strip(),
                         "side": side,
@@ -5526,6 +5558,16 @@ def render_dashboard_html(
     background: #EEF2FF;
     color: #3730A3;
     border: 1px solid #C7D2FE;
+  }}
+  .pill-strat-boxc3p3 {{
+    background: #F0FDF4;
+    color: #166534;
+    border: 1px solid #BBF7D0;
+  }}
+  .pill-strat-geobukscalp {{
+    background: #FFF7ED;
+    color: #C2410C;
+    border: 1px solid #FED7AA;
   }}
   .pill-strat-unauthorized {{
     background: #FEF2F2;

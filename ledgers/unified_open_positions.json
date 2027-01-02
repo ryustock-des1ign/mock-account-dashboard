@@ -1,6 +1,6 @@
 {
   "schema_version": "2.0",
-  "generated_at_kst": "2026-12-30T15:25:03.211706+09:00",
+  "generated_at_kst": "2027-01-02T12:41:00.375079+09:00",
   "positions_by_ticker": {
     "036460": {
       "strategy_id": "daily_7signal_b2",
