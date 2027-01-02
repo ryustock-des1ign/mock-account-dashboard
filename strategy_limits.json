@@ -45,6 +45,22 @@
       "final_verify_time": "15:18",
       "fee_buffer_ratio": 0.995
     },
+    "geobukseon_scalping": {
+      "strategy_id": "geobukseon_scalping",
+      "strategy_name": "거북선 단타",
+      "timeframe_group": "intraday_3m",
+      "timeframe_rank": 1,
+      "solo_budget_krw": 3000000,
+      "cross_budget_krw": 1000000,
+      "strategy_budget": 10000000,
+      "max_positions": 3,
+      "per_stock_limit": 2000000,
+      "intraday_only": true,
+      "buy_cutoff_time": "14:50",
+      "force_sell_time": "15:15",
+      "final_verify_time": "15:18",
+      "fee_buffer_ratio": 0.995
+    },
     "weekly_box_master": {
       "strategy_id": "weekly_box_master",
       "strategy_name": "주봉 마스터",
@@ -134,22 +150,6 @@
       "max_positions": 3,
       "per_stock_limit": 3300000,
       "intraday_only": false,
-      "fee_buffer_ratio": 0.995
-    },
-    "geobukseon_scalping": {
-      "strategy_id": "geobukseon_scalping",
-      "strategy_name": "거북선 단타",
-      "timeframe_group": "intraday_3m",
-      "timeframe_rank": 1,
-      "solo_budget_krw": 3000000,
-      "cross_budget_krw": 1000000,
-      "strategy_budget": 10000000,
-      "max_positions": 3,
-      "per_stock_limit": 2000000,
-      "intraday_only": true,
-      "buy_cutoff_time": "14:50",
-      "force_sell_time": "15:15",
-      "final_verify_time": "15:18",
       "fee_buffer_ratio": 0.995
     }
   }

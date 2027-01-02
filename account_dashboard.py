@@ -44,10 +44,15 @@ try:
 except Exception:
     KST = timezone(timedelta(hours=9))
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import matplotlib.ticker as mticker
+try:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import matplotlib.ticker as mticker
+except ImportError:
+    matplotlib = None  # type: ignore[assignment]
+    plt = None  # type: ignore[assignment]
+    mticker = None  # type: ignore[assignment]
 import requests
 
 
@@ -209,6 +214,8 @@ DEFAULT_DAILY_EQUITY_CSV: Path = DATA_DIR / "daily_equity_history.csv"
 DEFAULT_EXECUTIONS_CSV: Path = DATA_DIR / "all_executions_history.csv"
 DEFAULT_REPORT_HTML: Path = REPORTS_DIR / "latest_account_dashboard.html"
 DEFAULT_DOCS_HTML: Path = DOCS_DIR / "index.html"
+DEFAULT_DOCS_DATA_JSON: Path = DOCS_DIR / "dashboard_data.json"
+DEFAULT_REPORT_DATA_JSON: Path = REPORTS_DIR / "dashboard_data.json"
 DEFAULT_EQUITY_CHART_PNG: Path = REPORTS_DIR / "equity_curve.png"
 DEFAULT_API_LOG_PATH: Path = LOGS_DIR / "kiwoom_readonly_api.log"
 
@@ -487,6 +494,261 @@ _STRATEGY_KEY_BY_LABEL: dict[str, str] = {
     lbl: key for key, lbl, _ in STRATEGY_FILTER_SPECS
 }
 _STRATEGY_KEY_BY_LABEL[UNAUTHORIZED_STRATEGY_LABEL] = UNAUTHORIZED_STRATEGY_KEY
+
+_DYNAMIC_BADGE_CLASSES: tuple[str, ...] = (
+    "pill-strat-dyn-0",
+    "pill-strat-dyn-1",
+    "pill-strat-dyn-2",
+    "pill-strat-dyn-3",
+    "pill-strat-dyn-4",
+    "pill-strat-dyn-5",
+)
+_ARCHIVED_EXCLUDED_STRATEGY_KEYS: frozenset[str] = frozenset({"n_wave_5m_scalping"})
+
+
+def _pick_dynamic_badge_cls(strategy_key: str) -> str:
+    """Deterministically assign a high-contrast badge class for dynamically discovered strategies."""
+    known = {str(s["key"]): str(s["badge_cls"]) for s in STRATEGY_REGISTRY}
+    if strategy_key in known:
+        return known[strategy_key]
+    idx = sum((i + 1) * ord(ch) for i, ch in enumerate(str(strategy_key or ""))) % len(_DYNAMIC_BADGE_CLASSES)
+    return _DYNAMIC_BADGE_CLASSES[idx]
+
+
+def _load_workspace_strategy_manifests(workspace_root: Path | None) -> dict[str, dict[str, Any]]:
+    """Load enabled `*/strategy.json` manifests via `common.strategy_config` when available."""
+    if workspace_root is None or not workspace_root.exists():
+        return {}
+    try:
+        ws_str = str(workspace_root)
+        if ws_str not in sys.path:
+            sys.path.insert(0, ws_str)
+        from common.strategy_config import discover_strategies
+
+        configs = discover_strategies(workspace_root, enabled_only=True)
+        return {cfg.strategy_id: cfg.to_manifest_dict() for cfg in configs}
+    except Exception:
+        return {}
+
+
+def _build_spec_from_manifest(
+    key: str,
+    manifest: dict[str, Any] | None,
+    builtin_by_key: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Construct a complete strategy registry spec from unified JSON / strategy.json manifest."""
+    m = dict(manifest or {})
+    base = deepcopy(builtin_by_key.get(key) or {})
+    label = str(m.get("display_name") or base.get("label") or key).strip()
+    badge_cls = str(m.get("badge_cls") or base.get("badge_cls") or _pick_dynamic_badge_cls(key)).strip()
+    default_cond = str(m.get("default_condition") or base.get("default_condition") or f"{label} 조건식").strip()
+    folder_name = str(m.get("folder_name") or key).strip()
+
+    rel_cands = list(base.get("rel_candidates") or ())
+    if folder_name and f"../{folder_name}" not in rel_cands:
+        rel_cands.insert(0, f"../{folder_name}")
+
+    pos_files = list(base.get("position_files") or ())
+    if m.get("positions_file"):
+        pf = str(m["positions_file"]).strip()
+        if pf and pf not in pos_files:
+            pos_files.insert(0, pf)
+
+    wind_down = bool(m.get("wind_down_only", False))
+    if "allocated_capital_krw" in m and m["allocated_capital_krw"] is not None:
+        alloc_cap = int(m["allocated_capital_krw"])
+    elif "default_capital_krw" in base:
+        alloc_cap = int(base["default_capital_krw"])
+    else:
+        alloc_cap = 0 if wind_down else _strat_budget(key, 10_000_000)
+
+    is_active_flag = m.get("is_active")
+    if is_active_flag is None:
+        is_active_flag = (not wind_down) and alloc_cap > 0
+
+    return {
+        "key": key,
+        "label": label,
+        "default_condition": default_cond,
+        "badge_cls": badge_cls,
+        "env_var": str(base.get("env_var") or f"{key.upper()}_DIR"),
+        "rel_candidates": tuple(rel_cands),
+        "position_files": tuple(pos_files),
+        "standard_ledger_file": str(
+            m.get("ledger_file") or base.get("standard_ledger_file") or f"logs/{key}_ledger.csv"
+        ),
+        "synced_ledger_file": str(
+            m.get("ledger_csv") or base.get("synced_ledger_file") or f"{key}.csv"
+        ),
+        "order_log_glob": str(
+            m.get("order_log_glob") or base.get("order_log_glob") or "logs/mock_orders_*.csv"
+        ),
+        "extra_ledger_csv": m.get("extra_dashboard_csv") or base.get("extra_ledger_csv"),
+        "daily_report_fmt": m.get("daily_report_fmt") or base.get("daily_report_fmt"),
+        "dashboard_feed_file": m.get("dashboard_feed_file") or base.get("dashboard_feed_file"),
+        "default_capital_krw": alloc_cap,
+        "timeframe": str(m.get("timeframe") or base.get("timeframe") or "daily"),
+        "order_amount_krw": m.get("order_amount_krw"),
+        "is_active_override": bool(is_active_flag),
+        "wind_down_only": wind_down,
+    }
+
+
+def resolve_dynamic_strategy_registry(
+    synced_ledgers_dir: Path | str | None = None,
+    *,
+    strategy_dirs: dict[str, Path | str] | None = None,
+    workspace_root: Path | str | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Dynamically resolve strategy specs from `unified_open_positions.json` & `*/strategy.json`.
+
+    - Never hardcodes new strategies: any strategy key present in `unified_open_positions.json`
+      (`strategies` manifest or `positions_by_owner`) or an enabled `*/strategy.json` is
+      automatically picked up for cards, filters, and holdings tables.
+    - Explicitly excludes archived/disabled strategies (e.g. `n_wave_5m_scalping`).
+    - Falls back cleanly to `STRATEGY_REGISTRY` when neither `unified_open_positions.json`
+      nor workspace `strategy.json` manifests exist (e.g., isolated unit tests).
+    """
+    synced_dir = Path(synced_ledgers_dir) if synced_ledgers_dir is not None else LEDGERS_DIR
+    builtin_by_key: dict[str, dict[str, Any]] = {str(s["key"]): s for s in STRATEGY_REGISTRY}
+
+    # 1) Read unified_open_positions.json if present
+    unified_manifests: dict[str, dict[str, Any]] = {}
+    unified_order: list[str] = []
+    unified_path = synced_dir / "unified_open_positions.json"
+    if unified_path.exists() and unified_path.is_file():
+        try:
+            u_raw = json.loads(unified_path.read_text(encoding="utf-8"))
+            if isinstance(u_raw, dict):
+                raw_strats = u_raw.get("strategies")
+                if isinstance(raw_strats, dict):
+                    for sk, sv in raw_strats.items():
+                        sid = str(sk or "").strip()
+                        if not sid or sid in _ARCHIVED_EXCLUDED_STRATEGY_KEYS:
+                            continue
+                        if isinstance(sv, dict) and (sv.get("enabled") is False or sv.get("archived") is True):
+                            continue
+                        unified_manifests[sid] = dict(sv) if isinstance(sv, dict) else {}
+                        if sid not in unified_order:
+                            unified_order.append(sid)
+                raw_owners = u_raw.get("positions_by_owner")
+                if isinstance(raw_owners, dict):
+                    for sk in raw_owners.keys():
+                        sid = str(sk or "").strip()
+                        if not sid or sid in _ARCHIVED_EXCLUDED_STRATEGY_KEYS:
+                            continue
+                        if sid not in unified_order:
+                            unified_order.append(sid)
+                raw_by_tk = u_raw.get("positions_by_ticker")
+                if isinstance(raw_by_tk, dict):
+                    for pv in raw_by_tk.values():
+                        if isinstance(pv, dict):
+                            sid = str(pv.get("exit_owner") or pv.get("strategy_id") or "").strip()
+                            if sid and sid not in _ARCHIVED_EXCLUDED_STRATEGY_KEYS and sid not in unified_order:
+                                unified_order.append(sid)
+        except Exception:
+            unified_manifests = {}
+            unified_order = []
+
+    # 2) Also check workspace */strategy.json manifests when not running with explicit isolated dirs
+    ws_manifests: dict[str, dict[str, Any]] = {}
+    if strategy_dirs is None:
+        ws_root = Path(workspace_root).resolve() if workspace_root is not None else PROJECT_ROOT.parent
+        ws_manifests = _load_workspace_strategy_manifests(ws_root)
+
+    # 3) If unified JSON has explicit strategy keys, build registry dynamically from it (+ ws manifests)
+    if unified_order:
+        specs: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        # Preserve canonical ordering for known strategies first, then append newly added strategies
+        known_order = [str(s["key"]) for s in STRATEGY_REGISTRY]
+        ordered_keys = [k for k in known_order if k in unified_order] + [
+            k for k in unified_order if k not in known_order
+        ]
+        if strategy_dirs is None:
+            for wk in ws_manifests:
+                if wk not in ordered_keys and wk not in _ARCHIVED_EXCLUDED_STRATEGY_KEYS:
+                    ordered_keys.append(wk)
+        if strategy_dirs:
+            for dk in strategy_dirs:
+                if dk not in ordered_keys and dk not in _ARCHIVED_EXCLUDED_STRATEGY_KEYS:
+                    ordered_keys.append(dk)
+        for sid in ordered_keys:
+            if sid in seen or sid in _ARCHIVED_EXCLUDED_STRATEGY_KEYS:
+                continue
+            seen.add(sid)
+            merged_m = dict(ws_manifests.get(sid) or {})
+            merged_m.update(unified_manifests.get(sid) or {})
+            specs.append(_build_spec_from_manifest(sid, merged_m, builtin_by_key))
+        return tuple(specs)
+
+    # 4) No unified JSON: if workspace */strategy.json exists (and not isolated test dirs), use it
+    if ws_manifests:
+        known_order = [str(s["key"]) for s in STRATEGY_REGISTRY]
+        ordered_keys = [k for k in known_order if k in ws_manifests] + [
+            k for k in ws_manifests if k not in known_order
+        ]
+        return tuple(
+            _build_spec_from_manifest(sid, ws_manifests.get(sid), builtin_by_key)
+            for sid in ordered_keys
+            if sid not in _ARCHIVED_EXCLUDED_STRATEGY_KEYS
+        )
+
+    # 5) Pure fallback (isolated unit tests with empty_ledgers & custom strategy_dirs)
+    specs_fb: list[dict[str, Any]] = [deepcopy(s) for s in STRATEGY_REGISTRY]
+    known_set = {str(s["key"]) for s in specs_fb}
+    if strategy_dirs:
+        for dk in strategy_dirs:
+            sid = str(dk).strip()
+            if sid and sid not in known_set and sid not in _ARCHIVED_EXCLUDED_STRATEGY_KEYS:
+                specs_fb.append(_build_spec_from_manifest(sid, None, builtin_by_key))
+                known_set.add(sid)
+    return tuple(specs_fb)
+
+
+def _extract_registry_context(
+    strategy_overview: dict[str, Any] | None,
+) -> tuple[dict[str, dict[str, Any]], frozenset[str], tuple[tuple[str, str, str], ...], dict[str, str]]:
+    """Extract dynamic `(spec_by_key, authorized_keys, filter_specs, label_to_key)` from `strategy_overview`."""
+    ov = strategy_overview or {}
+    raw_reg = ov.get("active_registry")
+    if isinstance(raw_reg, (list, tuple)) and raw_reg:
+        spec_by_key = {str(s["key"]): dict(s) for s in raw_reg if isinstance(s, dict) and s.get("key")}
+        auth_keys = frozenset(spec_by_key.keys())
+        f_specs = tuple(
+            (str(s["key"]), str(s["label"]), str(s["badge_cls"]))
+            for s in raw_reg
+            if isinstance(s, dict) and s.get("key")
+        ) + ((UNAUTHORIZED_STRATEGY_KEY, UNAUTHORIZED_STRATEGY_SHORT_LABEL, UNAUTHORIZED_STRATEGY_BADGE_CLS),)
+        lbl_map = {lbl: key for key, lbl, _ in f_specs}
+        lbl_map[UNAUTHORIZED_STRATEGY_LABEL] = UNAUTHORIZED_STRATEGY_KEY
+        return spec_by_key, auth_keys, f_specs, lbl_map
+
+    # Also merge any dynamic strategy dicts present directly in `strategy_overview["strategies"]`
+    spec_by_key = {str(s["key"]): dict(s) for s in STRATEGY_REGISTRY}
+    extra_specs: list[tuple[str, str, str]] = []
+    for st in (ov.get("strategies") or ()):
+        if isinstance(st, dict) and st.get("key"):
+            sk = str(st["key"])
+            if sk not in spec_by_key and sk != UNAUTHORIZED_STRATEGY_KEY:
+                spec_by_key[sk] = {
+                    "key": sk,
+                    "label": str(st.get("label") or sk),
+                    "badge_cls": str(st.get("badge_cls") or _pick_dynamic_badge_cls(sk)),
+                    "default_condition": str(st.get("default_condition") or f"{st.get('label') or sk} 조건식"),
+                    "default_capital_krw": int(st.get("allocated_capital_krw") or 0),
+                }
+                extra_specs.append((sk, str(spec_by_key[sk]["label"]), str(spec_by_key[sk]["badge_cls"])))
+
+    auth_keys = frozenset(spec_by_key.keys())
+    f_specs = tuple(
+        (str(s["key"]), str(s["label"]), str(s["badge_cls"])) for s in STRATEGY_REGISTRY
+    ) + tuple(extra_specs) + (
+        (UNAUTHORIZED_STRATEGY_KEY, UNAUTHORIZED_STRATEGY_SHORT_LABEL, UNAUTHORIZED_STRATEGY_BADGE_CLS),
+    )
+    lbl_map = {lbl: key for key, lbl, _ in f_specs}
+    lbl_map[UNAUTHORIZED_STRATEGY_LABEL] = UNAUTHORIZED_STRATEGY_KEY
+    return spec_by_key, auth_keys, f_specs, lbl_map
 
 
 class LiveServerBlockedError(RuntimeError):
@@ -2254,13 +2516,16 @@ def sync_github_ledgers(
     *,
     ledgers_dir: Path | str | None = None,
     base_url: str = GITHUB_RAW_LEDGERS_BASE_URL,
-    filenames: Sequence[str] = GITHUB_SYNC_LEDGER_FILES,
+    filenames: Sequence[str] | None = None,
     timeout_sec: float = GITHUB_SYNC_TIMEOUT_SEC,
     session: Any | None = None,
     force: bool = False,
+    sync_unified: bool = False,
 ) -> dict[str, Any]:
     """
-    로컬 PC 실행 시 GCP VM이 GitHub에 푸시한 최신 전략 원장(ledgers/*.csv)을 자동 동기화한다.
+    로컬 PC 실행 시 OCI 서버가 GitHub에 푸시한 최신 통합 원장(`unified_open_positions.json`)과
+    전략 원장(`ledgers/*.csv`)을 자동 동기화한다.
+    - `filenames`가 미지정이면 `unified_open_positions.json`을 먼저 받아 전략 CSV 목록을 동적 발견한다.
     - GitHub Actions(GITHUB_ACTIONS=true) 및 pytest 실행 시에는 외부 다운로드를 건너뛴다.
     - 캐시 방지를 위해 URL 뒤에 타임스탬프 쿼리(?t=...)를 붙이고 타임아웃 5초를 적용한다.
     - 임시 파일에 저장 후 os.replace로 원자적 교체하여 파일 손상을 방지한다.
@@ -2289,8 +2554,7 @@ def sync_github_ledgers(
             "files": results,
         }
 
-    for fname in filenames:
-        clean_name = Path(str(fname)).name
+    def _download_one(clean_name: str) -> tuple[bool, bytes]:
         dest_path = target_dir / clean_name
         ts = int(time.time() * 1000)
         url = f"{base}{clean_name}?t={ts}"
@@ -2304,29 +2568,30 @@ def sync_github_ledgers(
             status_code = int(getattr(resp, "status_code", 0) or 0)
             if status_code != 200:
                 results[clean_name] = f"fallback_http_{status_code}"
-                continue
+                return False, b""
 
             raw_bytes = bytes(getattr(resp, "content", b"") or b"")
             if not raw_bytes.strip():
                 results[clean_name] = "fallback_empty"
-                continue
+                return False, b""
 
             try:
                 decoded = raw_bytes.decode("utf-8-sig")
             except UnicodeDecodeError:
                 results[clean_name] = "fallback_decode_error"
-                continue
+                return False, b""
 
             head_lower = decoded.lstrip()[:32].lower()
             if head_lower.startswith("<!doctype") or head_lower.startswith("<html"):
                 results[clean_name] = "fallback_invalid_html"
-                continue
+                return False, b""
 
             tmp_path = target_dir / f".{clean_name}.{os.getpid()}.{time.time_ns()}.tmp"
             tmp_path.write_bytes(raw_bytes)
             os.replace(tmp_path, dest_path)
             tmp_path = None
             results[clean_name] = "synced"
+            return True, raw_bytes
         except Exception as exc:
             if tmp_path is not None:
                 try:
@@ -2334,6 +2599,51 @@ def sync_github_ledgers(
                 except OSError:
                     pass
             results[clean_name] = f"fallback_error:{type(exc).__name__}"
+            return False, b""
+
+    if filenames is None:
+        dynamic_files: list[str] = list(GITHUB_SYNC_LEDGER_FILES)
+        u_raw_obj: dict[str, Any] = {}
+        if sync_unified:
+            ok_u, u_bytes = _download_one("unified_open_positions.json")
+            if ok_u and u_bytes:
+                try:
+                    loaded_u = json.loads(u_bytes.decode("utf-8-sig"))
+                    if isinstance(loaded_u, dict):
+                        u_raw_obj = loaded_u
+                except Exception:
+                    u_raw_obj = {}
+        if not u_raw_obj and (target_dir / "unified_open_positions.json").exists():
+            try:
+                loaded_u = json.loads((target_dir / "unified_open_positions.json").read_text(encoding="utf-8"))
+                if isinstance(loaded_u, dict):
+                    u_raw_obj = loaded_u
+            except Exception:
+                u_raw_obj = {}
+
+        if isinstance(u_raw_obj.get("strategies"), dict):
+            for sk, sv in u_raw_obj["strategies"].items():
+                if sk in _ARCHIVED_EXCLUDED_STRATEGY_KEYS:
+                    continue
+                if isinstance(sv, dict) and (sv.get("enabled") is False or sv.get("archived") is True):
+                    continue
+                csv_name = str((sv or {}).get("ledger_csv") or f"{sk}.csv").strip()
+                if csv_name and csv_name not in dynamic_files:
+                    dynamic_files.append(csv_name)
+        if isinstance(u_raw_obj.get("positions_by_owner"), dict):
+            for sk in u_raw_obj["positions_by_owner"].keys():
+                if sk in _ARCHIVED_EXCLUDED_STRATEGY_KEYS:
+                    continue
+                csv_name = f"{sk}.csv"
+                if csv_name not in dynamic_files:
+                    dynamic_files.append(csv_name)
+        target_filenames: Sequence[str] = dynamic_files
+    else:
+        target_filenames = filenames
+
+    for fname in target_filenames:
+        clean_name = Path(str(fname)).name
+        _download_one(clean_name)
 
     return {
         "skipped": False,
@@ -2437,7 +2747,20 @@ def collect_strategy_ledgers(
     }
     synced_dir = Path(synced_ledgers_dir) if synced_ledgers_dir is not None else LEDGERS_DIR
     if sync_remote:
-        sync_github_ledgers(ledgers_dir=synced_dir)
+        sync_github_ledgers(ledgers_dir=synced_dir, sync_unified=True)
+
+    active_registry = resolve_dynamic_strategy_registry(
+        synced_dir,
+        strategy_dirs=strategy_dirs,
+    )
+    authorized_keys = frozenset(str(s["key"]) for s in active_registry)
+    filter_specs = tuple(
+        (str(s["key"]), str(s["label"]), str(s["badge_cls"])) for s in active_registry
+    ) + ((UNAUTHORIZED_STRATEGY_KEY, UNAUTHORIZED_STRATEGY_SHORT_LABEL, UNAUTHORIZED_STRATEGY_BADGE_CLS),)
+    default_cond_by_label = {
+        str(s["label"]): str(s.get("default_condition") or f"{s['label']} 조건식")
+        for s in active_registry
+    }
 
     strategies: list[dict[str, Any]] = []
     ticker_to_strategies: dict[str, list[tuple[str, str]]] = {}
@@ -2449,7 +2772,7 @@ def collect_strategy_ledgers(
     order_to_strategy: dict[str, tuple[str, str]] = {}
     all_trades: list[dict[str, Any]] = []
 
-    for spec in STRATEGY_REGISTRY:
+    for spec in active_registry:
         key = str(spec["key"])
         label = str(spec["label"])
         default_cond = str(spec.get("default_condition") or f"{label} 조건식")
@@ -2743,8 +3066,11 @@ def collect_strategy_ledgers(
         is_connected = has_synced_ledger or has_positions_json or has_local_ledger or has_dashboard_feed
 
         _lim_entry = (_LOADED_LIMITS.get("strategies") or {}).get(key)
+        _spec_active_override = spec.get("is_active_override")
         _is_strat_active = (
             alloc_cap > 0
+            and not bool(spec.get("wind_down_only", False))
+            and (_spec_active_override is not False)
             and not (isinstance(_lim_entry, dict) and _lim_entry.get("enabled") is False)
             and not (isinstance(_lim_entry, dict) and "max_positions" in _lim_entry and int(_lim_entry.get("max_positions") or 0) <= 0)
         )
@@ -2753,6 +3079,9 @@ def collect_strategy_ledgers(
                 "key": key,
                 "label": label,
                 "badge_cls": badge_cls,
+                "default_condition": default_cond,
+                "timeframe": str(spec.get("timeframe") or "daily"),
+                "order_amount_krw": spec.get("order_amount_krw"),
                 "connected": is_connected,
                 "is_active": _is_strat_active,
                 "base_dir": str(base_dir) if (base_dir is not None and (has_positions_json or has_local_ledger or has_dashboard_feed)) else (str(synced_path) if has_synced_ledger else ""),
@@ -2784,6 +3113,10 @@ def collect_strategy_ledgers(
 
     return {
         "strategies": strategies,
+        "active_registry": list(active_registry),
+        "authorized_keys": sorted(authorized_keys),
+        "filter_specs": list(filter_specs),
+        "default_condition_by_label": default_cond_by_label,
         "ticker_to_strategies": ticker_to_strategies,
         "ticker_to_strategy_keys": ticker_to_strategy_keys,
         "ticker_to_buy_criteria": ticker_to_buy_criteria,
@@ -2828,6 +3161,7 @@ def build_recent_10d_trades(
         return bool(dt) and window_start <= dt <= window_end
 
     strat_ov = strategy_overview or {}
+    _, dyn_auth_keys, dyn_filter_specs, dyn_lbl_map = _extract_registry_context(strat_ov)
     ord_strat_map: dict[str, tuple[str, str]] = dict(strat_ov.get("order_to_strategy") or {})
     raw_strat_trades: list[dict[str, Any]] = list(
         strat_ov.get("all_strategy_trades")
@@ -2964,7 +3298,7 @@ def build_recent_10d_trades(
             rec["strategy_key"] = skey
             rec["strategy_label"] = str(st.get("strategy_label") or UNAUTHORIZED_STRATEGY_LABEL)
             rec["badge_cls"] = str(st.get("badge_cls") or UNAUTHORIZED_STRATEGY_BADGE_CLS)
-            rec["is_unauthorized"] = skey not in AUTHORIZED_STRATEGY_KEYS
+            rec["is_unauthorized"] = skey not in dyn_auth_keys
             rec["match_tier"] = match_tier
             if rec["realized_pnl_krw"] is None and st.get("realized_pnl_krw") is not None:
                 rec["realized_pnl_krw"] = float(st["realized_pnl_krw"])
@@ -2977,11 +3311,11 @@ def build_recent_10d_trades(
         # all_strategy_trades가 비어 있고 ord_no 매핑만 전달된 경우(1차 매칭만 허용)
         map_hit = ord_strat_map.get(f"{dt}::{okey}") if okey else None
         if map_hit is not None:
-            skey = _strategy_key_from_label(map_hit[0])
+            skey = dyn_lbl_map.get(str(map_hit[0] or "").strip(), _strategy_key_from_label(map_hit[0]))
             rec["strategy_label"] = str(map_hit[0])
             rec["badge_cls"] = str(map_hit[1])
             rec["strategy_key"] = skey
-            rec["is_unauthorized"] = skey not in AUTHORIZED_STRATEGY_KEYS
+            rec["is_unauthorized"] = skey not in dyn_auth_keys
             rec["match_tier"] = "tier1_ord_no"
 
     # 4) 키움 API에 누락된 로컬/동기화 전략 CSV 매매 건 결합 (중복 방지)
@@ -3005,7 +3339,7 @@ def build_recent_10d_trades(
                 ex["strategy_key"] = skey
                 ex["strategy_label"] = str(st.get("strategy_label") or UNAUTHORIZED_STRATEGY_LABEL)
                 ex["badge_cls"] = str(st.get("badge_cls") or UNAUTHORIZED_STRATEGY_BADGE_CLS)
-                ex["is_unauthorized"] = skey not in AUTHORIZED_STRATEGY_KEYS
+                ex["is_unauthorized"] = skey not in dyn_auth_keys
                 ex["match_tier"] = "tier1_ord_no"
             if ex["realized_pnl_krw"] is None and st.get("realized_pnl_krw") is not None:
                 ex["realized_pnl_krw"] = float(st["realized_pnl_krw"])
@@ -3056,7 +3390,7 @@ def build_recent_10d_trades(
             "strategy_key": skey,
             "strategy_label": str(st.get("strategy_label") or UNAUTHORIZED_STRATEGY_LABEL),
             "badge_cls": str(st.get("badge_cls") or UNAUTHORIZED_STRATEGY_BADGE_CLS),
-            "is_unauthorized": skey not in AUTHORIZED_STRATEGY_KEYS,
+            "is_unauthorized": skey not in dyn_auth_keys,
             "match_tier": "strategy_ledger_only",
             "realized_pnl_krw": (
                 float(st["realized_pnl_krw"]) if st.get("realized_pnl_krw") is not None else None
@@ -3154,7 +3488,7 @@ def build_recent_10d_trades(
     )
 
     strategy_counts: dict[str, int] = {"ALL": len(trades)}
-    for skey, _, _ in STRATEGY_FILTER_SPECS:
+    for skey, _, _ in dyn_filter_specs:
         strategy_counts[skey] = 0
     buy_count = 0
     sell_count = 0
@@ -3168,7 +3502,7 @@ def build_recent_10d_trades(
 
     for t in trades:
         sk = str(t.get("strategy_key") or UNAUTHORIZED_STRATEGY_KEY)
-        is_unauth = sk not in AUTHORIZED_STRATEGY_KEYS
+        is_unauth = sk not in dyn_auth_keys
         t["is_unauthorized"] = is_unauth
         strategy_counts[sk] = strategy_counts.get(sk, 0) + 1
         if is_unauth:
@@ -3231,9 +3565,7 @@ def build_unified_trade_summary(
     ticker_strat_keys: dict[str, list[str]] = dict(
         strat_ov.get("ticker_to_strategy_keys") or {}
     )
-    spec_by_key: dict[str, dict[str, Any]] = {
-        str(s["key"]): s for s in STRATEGY_REGISTRY
-    }
+    spec_by_key, dyn_auth_keys, _, _ = _extract_registry_context(strat_ov)
 
     holdings_by_ticker: dict[str, dict[str, Any]] = {
         _normalize_ticker(h.get("ticker")): h
@@ -3312,7 +3644,7 @@ def build_unified_trade_summary(
         owners = list(ticker_strat_keys.get(tk) or [])
         if not owners:
             # Also check if an authorized strategy has net positive BUY-SELL in recent trades
-            for skey in AUTHORIZED_STRATEGY_KEYS:
+            for skey in dyn_auth_keys:
                 if (skey, tk) in groups:
                     b_q = sum(int(x.get("qty") or 0) for x in groups[(skey, tk)]["buys"])
                     s_q = sum(int(x.get("qty") or 0) for x in groups[(skey, tk)]["sells"])
@@ -3362,7 +3694,7 @@ def build_unified_trade_summary(
 
         # Remaining quantity & live valuation
         acct_h = holdings_by_ticker.get(tk)
-        strat_pos = (strat_open_map.get(skey) or {}).get(tk) if skey in AUTHORIZED_STRATEGY_KEYS else None
+        strat_pos = (strat_open_map.get(skey) or {}).get(tk) if skey in dyn_auth_keys else None
 
         remaining_qty = 0
         current_price = 0.0
@@ -3372,7 +3704,7 @@ def build_unified_trade_summary(
         if acct_h is not None:
             current_price = float(acct_h.get("current_price") or 0.0)
             owners = ticker_strat_keys.get(tk) or []
-            if skey in AUTHORIZED_STRATEGY_KEYS and strat_pos is not None:
+            if skey in dyn_auth_keys and strat_pos is not None:
                 remaining_qty = min(int(strat_pos.get("qty") or 0), int(acct_h.get("qty") or 0))
                 if buy_qty == 0:
                     buy_qty = remaining_qty
@@ -3387,7 +3719,7 @@ def build_unified_trade_summary(
                     buy_qty = remaining_qty
                     buy_avg_px = float(acct_h.get("avg_price") or 0.0)
                     buy_amt = float(acct_h.get("purchase_amount_krw") or (buy_qty * buy_avg_px))
-            elif skey in AUTHORIZED_STRATEGY_KEYS and buy_qty > sell_qty:
+            elif skey in dyn_auth_keys and buy_qty > sell_qty:
                 remaining_qty = min(buy_qty - sell_qty, int(acct_h.get("qty") or 0))
 
             if remaining_qty > 0:
@@ -3572,10 +3904,8 @@ def build_completed_10d_trades(
         for h in account_holdings
         if h.get("ticker") and int(round(float(h.get("qty") or 0))) > 0
     }
-    spec_by_key: dict[str, dict[str, Any]] = {
-        str(s["key"]): s for s in STRATEGY_REGISTRY
-    }
     strat_ov = strategy_overview or {}
+    spec_by_key, _, dyn_filter_specs, _ = _extract_registry_context(strat_ov)
     raw_strat_trades: list[dict[str, Any]] = list(
         strat_ov.get("all_strategy_trades") or ()
     )
@@ -3804,7 +4134,7 @@ def build_completed_10d_trades(
     )
 
     strategy_counts: dict[str, int] = {"ALL": len(completed_rows)}
-    for skey, _, _ in STRATEGY_FILTER_SPECS:
+    for skey, _, _ in dyn_filter_specs:
         strategy_counts[skey] = 0
 
     auth_real_sum = 0
@@ -3860,6 +4190,7 @@ def build_completed_cumulative_ledger(
       종목·전략·청산 사이클당 1줄로 요약하고 목표 익절가(`target_price`)·손절 기준가(`stop_price`)를 보강한다.
     """
     strat_ov = strategy_overview or {}
+    _, dyn_auth_keys, _, _ = _extract_registry_context(strat_ov)
     price_targets_by_key: dict[tuple[str, str], dict[str, float]] = dict(
         strat_ov.get("price_targets_by_key") or {}
     )
@@ -3967,7 +4298,7 @@ def build_completed_cumulative_ledger(
             rec["strategy_key"] = skey
             rec["strategy_label"] = str(st.get("strategy_label") or UNAUTHORIZED_STRATEGY_LABEL)
             rec["badge_cls"] = str(st.get("badge_cls") or UNAUTHORIZED_STRATEGY_BADGE_CLS)
-            rec["is_unauthorized"] = skey not in AUTHORIZED_STRATEGY_KEYS
+            rec["is_unauthorized"] = skey not in dyn_auth_keys
             if rec["realized_pnl_krw"] is None and st.get("realized_pnl_krw") is not None:
                 rec["realized_pnl_krw"] = float(st["realized_pnl_krw"])
             if rec["realized_pnl_pct"] is None and st.get("realized_pnl_pct") is not None:
@@ -4029,7 +4360,7 @@ def build_completed_cumulative_ledger(
             "strategy_key": skey,
             "strategy_label": str(st.get("strategy_label") or UNAUTHORIZED_STRATEGY_LABEL),
             "badge_cls": str(st.get("badge_cls") or UNAUTHORIZED_STRATEGY_BADGE_CLS),
-            "is_unauthorized": skey not in AUTHORIZED_STRATEGY_KEYS,
+            "is_unauthorized": skey not in dyn_auth_keys,
             "realized_pnl_krw": (
                 float(st["realized_pnl_krw"]) if st.get("realized_pnl_krw") is not None else None
             ),
@@ -4357,6 +4688,9 @@ def render_dashboard_html(
 ) -> str:
     esc = html_lib.escape
     strat_ov = strategy_overview or {}
+    dyn_spec_by_key, dyn_auth_keys, dyn_filter_specs, _ = _extract_registry_context(strat_ov)
+    dyn_cond_by_label: dict[str, str] = dict(DEFAULT_CONDITION_BY_STRATEGY_LABEL)
+    dyn_cond_by_label.update(strat_ov.get("default_condition_by_label") or {})
     strat_list: list[dict[str, Any]] = list(strat_ov.get("strategies") or [])
     ticker_strat_map: dict[str, list[tuple[str, str]]] = dict(strat_ov.get("ticker_to_strategies") or {})
     ticker_buy_criteria_map: dict[str, list[str]] = dict(strat_ov.get("ticker_to_buy_criteria") or {})
@@ -4446,7 +4780,7 @@ def render_dashboard_html(
         if not crits:
             strat_items = ticker_strat_map.get(norm_tk) or []
             for lbl, _ in strat_items:
-                d_cond = DEFAULT_CONDITION_BY_STRATEGY_LABEL.get(lbl)
+                d_cond = dyn_cond_by_label.get(lbl)
                 if d_cond and d_cond not in crits:
                     crits.append(d_cond)
         if not crits:
@@ -4499,7 +4833,7 @@ def render_dashboard_html(
     _active_strat_keys = (
         {str(_st["key"]) for _st in strat_list}
         if _raw_strat_list
-        else {str(_s["key"]) for _s in STRATEGY_REGISTRY if int(_s.get("default_capital_krw", 0)) > 0}
+        else {str(_s["key"]) for _s in dyn_spec_by_key.values() if int(_s.get("default_capital_krw", 0)) > 0}
     )
     strat_cnt_label = f"{len(strat_list) if strat_list else len(_active_strat_keys)}개 전략"
     # 0) 비인가 수동매매 감지 상단 경고 배너
@@ -4661,7 +4995,7 @@ def render_dashboard_html(
         f"<button type='button' class='filter-btn active' data-filter-strategy='ALL'>"
         f"전체 <span class='f-cnt'>{completed_total_cnt}</span></button>"
     ]
-    for skey, slbl, _ in STRATEGY_FILTER_SPECS:
+    for skey, slbl, _ in dyn_filter_specs:
         if skey != UNAUTHORIZED_STRATEGY_KEY and skey not in _active_strat_keys:
             continue
         scnt = int(completed_strat_counts.get(skey, 0))
@@ -4710,7 +5044,7 @@ def render_dashboard_html(
             skey = esc(str(cr.get("strategy_key") or UNAUTHORIZED_STRATEGY_KEY))
             slbl = str(cr.get("strategy_label") or UNAUTHORIZED_STRATEGY_LABEL)
             bcls = str(cr.get("badge_cls") or UNAUTHORIZED_STRATEGY_BADGE_CLS)
-            is_unauth_row = bool(cr.get("is_unauthorized", skey not in AUTHORIZED_STRATEGY_KEYS))
+            is_unauth_row = bool(cr.get("is_unauthorized", skey not in dyn_auth_keys))
             strat_badge_html = _render_strat_badge(slbl, bcls, is_unauthorized=is_unauth_row)
             done_badge_html = "<span class='pill-done'>매매완료</span>"
             name_esc = esc(str(cr.get("name") or ""))
@@ -5569,6 +5903,36 @@ def render_dashboard_html(
     color: #C2410C;
     border: 1px solid #FED7AA;
   }}
+  .pill-strat-dyn-0 {{
+    background: #FDF2F8;
+    color: #9D174D;
+    border: 1px solid #FBCFE8;
+  }}
+  .pill-strat-dyn-1 {{
+    background: #F0F9FF;
+    color: #0369A1;
+    border: 1px solid #BAE6FD;
+  }}
+  .pill-strat-dyn-2 {{
+    background: #FAF5FF;
+    color: #7E22CE;
+    border: 1px solid #E9D5FF;
+  }}
+  .pill-strat-dyn-3 {{
+    background: #F7FEE7;
+    color: #3F6212;
+    border: 1px solid #D9F99D;
+  }}
+  .pill-strat-dyn-4 {{
+    background: #FEFCE8;
+    color: #A16207;
+    border: 1px solid #FEF08A;
+  }}
+  .pill-strat-dyn-5 {{
+    background: #F0FDFA;
+    color: #0F766E;
+    border: 1px solid #99F6E4;
+  }}
   .pill-strat-unauthorized {{
     background: #FEF2F2;
     color: #B91C1C;
@@ -5787,45 +6151,248 @@ def render_dashboard_html(
 </div>
 <script>
 (function() {{
-  var filterBar = document.getElementById('trades-10d-filters');
-  if (!filterBar) return;
+  var currentGeneratedAt = {json.dumps(generated_at_kst, ensure_ascii=False)};
   var curStrat = 'ALL';
-  var stratBtns = filterBar.querySelectorAll('[data-filter-strategy]');
-  var rows = document.querySelectorAll('#trades-10d-table tbody .trade-item');
-  var cards = document.querySelectorAll('#trades-10d-cards .trade-item');
-  var countEl = document.getElementById('trade-filter-count');
-  var emptyEl = document.getElementById('trades-10d-empty-filter');
-  var totalCount = rows.length;
+  var isRefreshing = false;
 
-  function applyFilters() {{
-    var shown = 0;
-    for (var i = 0; i < rows.length; i++) {{
-      var r = rows[i];
-      var ok = (curStrat === 'ALL' || r.getAttribute('data-strategy') === curStrat);
-      r.style.display = ok ? '' : 'none';
-      if (ok) shown++;
+  function escHtml(v) {{
+    return String(v == null ? '' : v)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }}
+
+  function fmtInt(v) {{
+    var n = Math.round(Number(v || 0));
+    return n.toLocaleString('ko-KR');
+  }}
+
+  function fmtSignedKrw(v) {{
+    var n = Math.round(Number(v || 0));
+    if (n > 0) return '+' + n.toLocaleString('ko-KR') + '원';
+    if (n < 0) return n.toLocaleString('ko-KR') + '원';
+    return '0원';
+  }}
+
+  function fmtSignedPct(v) {{
+    var f = Number(v || 0);
+    if (f > 1e-12) return '+' + f.toFixed(2) + '%';
+    if (f < -1e-12) return f.toFixed(2) + '%';
+    return '0.00%';
+  }}
+
+  function fmtPrice(v) {{
+    var f = Number(v || 0);
+    if (Math.abs(f - Math.round(f)) < 1e-6) return Math.round(f).toLocaleString('ko-KR') + '원';
+    return f.toLocaleString('ko-KR', {{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}) + '원';
+  }}
+
+  function pnlCls(v) {{
+    var f = Number(v || 0);
+    if (f > 1e-12) return 'up';
+    if (f < -1e-12) return 'down';
+    return '';
+  }}
+
+  function bindTradeFilters() {{
+    var filterBar = document.getElementById('trades-10d-filters');
+    if (!filterBar) return;
+    var stratBtns = filterBar.querySelectorAll('[data-filter-strategy]');
+    var rows = document.querySelectorAll('#trades-10d-table tbody .trade-item');
+    var cards = document.querySelectorAll('#trades-10d-cards .trade-item');
+    var countEl = document.getElementById('trade-filter-count');
+    var emptyEl = document.getElementById('trades-10d-empty-filter');
+    var totalCount = rows.length;
+
+    function applyFilters() {{
+      var shown = 0;
+      for (var i = 0; i < rows.length; i++) {{
+        var r = rows[i];
+        var ok = (curStrat === 'ALL' || r.getAttribute('data-strategy') === curStrat);
+        r.style.display = ok ? '' : 'none';
+        if (ok) shown++;
+      }}
+      for (var j = 0; j < cards.length; j++) {{
+        var c = cards[j];
+        var okc = (curStrat === 'ALL' || c.getAttribute('data-strategy') === curStrat);
+        c.style.display = okc ? '' : 'none';
+      }}
+      if (countEl) {{
+        countEl.textContent = '표시 중: ' + shown + '종목 / 전체 ' + totalCount + '종목';
+      }}
+      if (emptyEl && totalCount > 0) {{
+        emptyEl.style.display = shown === 0 ? '' : 'none';
+      }}
     }}
-    for (var j = 0; j < cards.length; j++) {{
-      var c = cards[j];
-      var okc = (curStrat === 'ALL' || c.getAttribute('data-strategy') === curStrat);
-      c.style.display = okc ? '' : 'none';
+
+    for (var a = 0; a < stratBtns.length; a++) {{
+      stratBtns[a].onclick = function() {{
+        curStrat = this.getAttribute('data-filter-strategy') || 'ALL';
+        for (var k = 0; k < stratBtns.length; k++) stratBtns[k].classList.remove('active');
+        this.classList.add('active');
+        applyFilters();
+      }};
     }}
-    if (countEl) {{
-      countEl.textContent = '표시 중: ' + shown + '종목 / 전체 ' + totalCount + '종목';
+    applyFilters();
+  }}
+
+  function renderDynamicFromData(data) {{
+    if (!data || typeof data !== 'object') return;
+    if (data.generated_at_min_kst) {{
+      var bGen = document.getElementById('badge-generated-at');
+      if (bGen) bGen.textContent = '최종 생성 시각: ' + data.generated_at_min_kst;
     }}
-    if (emptyEl && totalCount > 0) {{
-      emptyEl.style.display = shown === 0 ? '' : 'none';
+    if (data.latest_ledger_date) {{
+      var bLed = document.getElementById('badge-latest-ledger-date');
+      if (bLed) bLed.textContent = '최신 원장 기준일: ' + data.latest_ledger_date;
+    }}
+    if (data.generated_at_kst) {{
+      var rt = document.querySelector('.refresh-time');
+      if (rt) rt.textContent = '최근 갱신 시각: ' + data.generated_at_kst;
+      currentGeneratedAt = data.generated_at_kst;
+    }}
+
+    // 1) Dynamic holdings table + mobile cards
+    var secHold = document.getElementById('section-holdings');
+    if (secHold && Array.isArray(data.holdings)) {{
+      var hHead = secHold.querySelector('h2');
+      if (hHead) hHead.textContent = '1. 현재 보유 종목 전체 (' + data.holdings.length + '종목)';
+      var hTbody = document.querySelector('#holdings-table tbody');
+      if (hTbody && data.holdings.length > 0) {{
+        var hRows = '';
+        for (var i = 0; i < data.holdings.length; i++) {{
+          var h = data.holdings[i];
+          var pills = (h.strategies || []).map(function(sp) {{
+            return "<span class='pill-strat " + escHtml(sp.badge_cls || 'pill-strat-other') + "'>" + escHtml(sp.label || sp.key || '') + '</span>';
+          }}).join(' ');
+          if (!pills) {{
+            pills = "<span class='pill-strat pill-strat-unauthorized'>[경고] 비인가 수동매매 감지</span>";
+          }}
+          var crits = (h.buy_criteria || []).map(function(c) {{
+            return "<span class='pill-cond'>" + escHtml(c) + '</span>';
+          }}).join(' ') || "<span class='muted'>미확인 (비인가 수동매매)</span>";
+          var exitSub = (h.exit_status && h.exit_status.length)
+            ? "<div class='sub'>" + escHtml(h.exit_status.join(' | ')) + '</div>'
+            : '';
+          hRows += "<tr" + (h.is_unauthorized ? " class='row-unauthorized'" : '') + '>'
+            + "<td class='ctr muted'>" + (i + 1) + '</td>'
+            + "<td class='ctr'>" + pills + '</td>'
+            + "<td class='ctr'>" + crits + exitSub + '</td>'
+            + "<td class='bold'>" + escHtml(h.name) + "<div class='sub'>" + escHtml(h.ticker) + '</div></td>'
+            + "<td class='num'>" + fmtInt(h.qty) + "주<div class='sub'>가능 " + fmtInt(h.tradable_qty) + '주</div></td>'
+            + "<td class='num'>" + fmtPrice(h.avg_price) + '</td>'
+            + "<td class='num bold'>" + fmtPrice(h.current_price) + '</td>'
+            + "<td class='num'>" + fmtInt(h.eval_amount_krw) + '원</td>'
+            + "<td class='num bold " + pnlCls(h.unrealized_pnl_krw) + "'>" + fmtSignedKrw(h.unrealized_pnl_krw) + '</td>'
+            + "<td class='num bold " + pnlCls(h.unrealized_pnl_pct) + "'>" + fmtSignedPct(h.unrealized_pnl_pct) + '</td>'
+            + "<td class='num'>" + Number(h.weight_pct || 0).toFixed(2) + '%</td>'
+            + '</tr>';
+        }}
+        hTbody.innerHTML = hRows;
+      }}
+    }}
+
+    // 2) Dynamic filter buttons from strategy_filter_specs
+    var filterBar = document.getElementById('trades-10d-filters');
+    if (filterBar && Array.isArray(data.strategy_filter_specs)) {{
+      var fg = filterBar.querySelector('.filter-group');
+      var cntMap = (data.completed_10d && data.completed_10d.strategy_counts) || {{}};
+      var totComp = (data.completed_10d && data.completed_10d.total_count) || 0;
+      if (fg) {{
+        var btnsHtml = "<button type='button' class='filter-btn" + (curStrat === 'ALL' ? ' active' : '') + "' data-filter-strategy='ALL'>전체 <span class='f-cnt'>" + fmtInt(totComp) + '</span></button>';
+        for (var f = 0; f < data.strategy_filter_specs.length; f++) {{
+          var fs = data.strategy_filter_specs[f];
+          var sk = fs.key || fs[0];
+          var sl = fs.label || fs[1];
+          var sc = Number(cntMap[sk] || 0);
+          btnsHtml += "<button type='button' class='filter-btn" + (curStrat === sk ? ' active' : '') + "' data-filter-strategy='" + escHtml(sk) + "'>" + escHtml(sl) + " <span class='f-cnt'>" + fmtInt(sc) + '</span></button>';
+        }}
+        fg.innerHTML = btnsHtml;
+        bindTradeFilters();
+      }}
+    }}
+
+    // 3) Dynamic strategy summary table (new strategy folders appear immediately without hardcoding)
+    var secStrat = document.getElementById('section-strategies');
+    if (secStrat && Array.isArray(data.strategies) && data.strategies.length > 0) {{
+      var labels = data.strategies.map(function(s) {{ return s.label || s.key; }});
+      var sHead = secStrat.querySelector('h2');
+      if (sHead) sHead.textContent = '3. 전략별 일일 매매·손익 통합 현황 (' + labels.join(' · ') + ')';
+      var sTbody = secStrat.querySelector('tbody');
+      if (sTbody) {{
+        var sRows = '';
+        for (var k = 0; k < data.strategies.length; k++) {{
+          var st = data.strategies[k];
+          var conn = st.connected ? "<span class='pill-ok'>연결됨</span>" : "<span class='pill-wait'>로컬미연결</span>";
+          var openSub = (st.open_status_summaries && st.open_status_summaries.length ? st.open_status_summaries : (st.open_names || [])).join(', ') || '-';
+          var wr = st.win_rate_pct != null ? Number(st.win_rate_pct).toFixed(1) + '%' : '-';
+          var pf = st.profit_factor != null ? Number(st.profit_factor).toFixed(2) : '-';
+          var mdd = st.mdd_pct != null ? Number(st.mdd_pct).toFixed(2) + '%' : '-';
+          var repSub = st.daily_report_name ? "<div class='sub'>리포트: " + escHtml(st.daily_report_name) + '</div>' : '';
+          sRows += '<tr>'
+            + "<td><span class='pill-strat " + escHtml(st.badge_cls || 'pill-strat-other') + "'>" + escHtml(st.label) + "</span><div class='sub'>" + escHtml(st.key) + '</div></td>'
+            + "<td class='ctr'>" + conn + '</td>'
+            + "<td class='num'>" + fmtInt(st.allocated_capital_krw) + '원</td>'
+            + "<td class='ctr bold'>" + fmtInt(st.open_positions_count) + "종목<div class='sub'>" + escHtml(openSub) + '</div></td>'
+            + "<td class='ctr'>매수 " + fmtInt(st.today_buys) + ' / 매도 ' + fmtInt(st.today_sells) + "<div class='sub'>차단 " + fmtInt(st.today_blocked) + '건</div></td>'
+            + "<td class='num bold " + pnlCls(st.today_realized_pnl_krw) + "'>" + fmtSignedKrw(st.today_realized_pnl_krw) + '</td>'
+            + "<td class='num bold " + pnlCls(st.unrealized_pnl_krw) + "'>" + fmtSignedKrw(st.unrealized_pnl_krw) + '</td>'
+            + "<td class='num bold " + pnlCls(st.total_pnl_krw) + "'>" + fmtSignedKrw(st.total_pnl_krw) + "<div class='sub " + pnlCls(st.return_pct) + "'>" + fmtSignedPct(st.return_pct) + '</div></td>'
+            + "<td class='ctr'><div class='bold'>승률 " + wr + ' · PF ' + pf + "</div><div class='sub'>MDD " + mdd + '</div></td>'
+            + "<td class='ctr muted'>" + escHtml(st.updated_at || '-') + repSub + '</td>'
+            + '</tr>';
+        }}
+        sTbody.innerHTML = sRows;
+      }}
     }}
   }}
 
-  for (var a = 0; a < stratBtns.length; a++) {{
-    stratBtns[a].addEventListener('click', function() {{
-      curStrat = this.getAttribute('data-filter-strategy') || 'ALL';
-      for (var k = 0; k < stratBtns.length; k++) stratBtns[k].classList.remove('active');
-      this.classList.add('active');
-      applyFilters();
-    }});
+  function refreshDashboardData(trigger) {{
+    if (isRefreshing) return;
+    if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return;
+    isRefreshing = true;
+    var dataUrl = `./dashboard_data.json?t=${{Date.now()}}`;
+    fetch(dataUrl, {{ cache: 'no-store', headers: {{ 'Cache-Control': 'no-cache' }} }})
+      .then(function(resp) {{
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        return resp.json();
+      }})
+      .then(function(data) {{
+        if (data && data.generated_at_kst && data.generated_at_kst !== currentGeneratedAt) {{
+          renderDynamicFromData(data);
+        }} else if (trigger === 'manual' && data) {{
+          renderDynamicFromData(data);
+        }}
+      }})
+      .catch(function() {{
+        if (trigger === 'visibilitychange') {{
+          var htmlUrl = `${{window.location.pathname}}?t=${{Date.now()}}`;
+          fetch(htmlUrl, {{ cache: 'no-store' }}).catch(function() {{}});
+        }}
+      }})
+      .finally(function() {{
+        isRefreshing = false;
+      }});
   }}
+
+  bindTradeFilters();
+
+  // 모바일 홈 화면(웹앱/브라우저) 복귀 시 캐시 무효화 자동 재조회
+  document.addEventListener('visibilitychange', function() {{
+    if (document.visibilityState === 'visible') {{
+      refreshDashboardData('visibilitychange');
+    }}
+  }});
+  window.addEventListener('pageshow', function(ev) {{
+    if (ev && ev.persisted) {{
+      refreshDashboardData('pageshow');
+    }}
+  }});
+  window.addEventListener('DOMContentLoaded', function() {{
+    refreshDashboardData('init');
+  }});
 }})();
 </script>
 </body>
@@ -5833,13 +6400,131 @@ def render_dashboard_html(
 """
 
 
+def build_dashboard_json_payload(
+    *,
+    account_summary: dict[str, Any],
+    today_executions: Sequence[dict[str, Any]],
+    equity_history: Sequence[dict[str, Any]],
+    all_executions_history: Sequence[dict[str, Any]],
+    as_of_date: str,
+    generated_at_kst: str,
+    initial_capital_krw: int = DEFAULT_INITIAL_CAPITAL_KRW,
+    strategy_overview: dict[str, Any] | None = None,
+    recent_10d_summary: dict[str, Any] | None = None,
+    unified_summary: dict[str, Any] | None = None,
+    completed_10d_summary: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build dynamic frontend JSON snapshot (`dashboard_data.json`) for mobile live refresh."""
+    strat_ov = strategy_overview or {}
+    dyn_spec_by_key, _, dyn_filter_specs, _ = _extract_registry_context(strat_ov)
+    dyn_cond_by_label: dict[str, str] = dict(DEFAULT_CONDITION_BY_STRATEGY_LABEL)
+    dyn_cond_by_label.update(strat_ov.get("default_condition_by_label") or {})
+
+    ticker_strat_map: dict[str, list[tuple[str, str]]] = dict(strat_ov.get("ticker_to_strategies") or {})
+    ticker_buy_criteria_map: dict[str, list[str]] = dict(strat_ov.get("ticker_to_buy_criteria") or {})
+    ticker_exit_status_map: dict[str, list[str]] = dict(strat_ov.get("ticker_to_exit_status") or {})
+
+    raw_strat_list = list(strat_ov.get("strategies") or [])
+    active_strats = [
+        st for st in raw_strat_list
+        if bool(st.get("is_active", int(st.get("allocated_capital_krw", 0)) > 0))
+        and int(st.get("allocated_capital_krw", 0)) > 0
+    ]
+    active_keys = (
+        {str(st["key"]) for st in active_strats}
+        if raw_strat_list
+        else {str(s["key"]) for s in dyn_spec_by_key.values() if int(s.get("default_capital_krw", 0)) > 0}
+    )
+
+    holdings_out: list[dict[str, Any]] = []
+    for h in (account_summary.get("holdings") or []):
+        if int(round(float(h.get("qty") or 0))) <= 0:
+            continue
+        tk_norm = _normalize_ticker(h.get("ticker"))
+        s_items = ticker_strat_map.get(tk_norm) or []
+        crits = list(ticker_buy_criteria_map.get(tk_norm) or [])
+        if not crits:
+            for lbl, _ in s_items:
+                d_cond = dyn_cond_by_label.get(lbl)
+                if d_cond and d_cond not in crits:
+                    crits.append(d_cond)
+        holdings_out.append(
+            {
+                "ticker": str(h.get("ticker") or tk_norm),
+                "name": str(h.get("name") or tk_norm),
+                "qty": int(h.get("qty") or 0),
+                "tradable_qty": int(h.get("tradable_qty") or 0),
+                "avg_price": float(h.get("avg_price") or 0.0),
+                "current_price": float(h.get("current_price") or 0.0),
+                "eval_amount_krw": int(h.get("eval_amount_krw") or 0),
+                "unrealized_pnl_krw": int(h.get("unrealized_pnl_krw") or 0),
+                "unrealized_pnl_pct": float(h.get("unrealized_pnl_pct") or 0.0),
+                "weight_pct": float(h.get("weight_pct") or 0.0),
+                "is_unauthorized": not bool(s_items),
+                "strategies": [{"label": lbl, "badge_cls": bcls} for lbl, bcls in s_items],
+                "buy_criteria": crits,
+                "exit_status": list(ticker_exit_status_map.get(tk_norm) or []),
+            }
+        )
+
+    filter_specs_out = [
+        {"key": skey, "label": slbl, "badge_cls": bcls}
+        for skey, slbl, bcls in dyn_filter_specs
+        if skey == UNAUTHORIZED_STRATEGY_KEY or skey in active_keys
+    ]
+    recent_trades = list((recent_10d_summary or {}).get("trades") or [])
+    latest_ledger_date = _resolve_latest_ledger_date(
+        as_of_date=as_of_date,
+        strategy_overview=strat_ov,
+        today_executions=today_executions,
+        recent_trades=recent_trades,
+        all_executions_history=all_executions_history,
+        equity_history=equity_history,
+    )
+    comp = completed_10d_summary or {}
+    return {
+        "schema_version": "2.0",
+        "as_of_date": as_of_date,
+        "generated_at_kst": generated_at_kst,
+        "generated_at_min_kst": _format_kst_minute(generated_at_kst),
+        "latest_ledger_date": latest_ledger_date,
+        "initial_capital_krw": int(initial_capital_krw),
+        "account_summary": {
+            "account_no_masked": str(account_summary.get("account_no_masked") or "모의계좌"),
+            "total_equity_krw": int(account_summary.get("total_equity_krw") or 0),
+            "cash_krw": int(account_summary.get("cash_krw") or 0),
+            "deposit_krw": int(account_summary.get("deposit_krw") or 0),
+            "d2_deposit_krw": int(account_summary.get("d2_deposit_krw") or 0),
+            "total_purchase_krw": int(account_summary.get("total_purchase_krw") or 0),
+            "total_eval_krw": int(account_summary.get("total_eval_krw") or 0),
+            "total_unrealized_pnl_krw": int(account_summary.get("total_unrealized_pnl_krw") or 0),
+            "total_unrealized_pnl_pct": float(account_summary.get("total_unrealized_pnl_pct") or 0.0),
+            "holdings_count": len(holdings_out),
+        },
+        "holdings": holdings_out,
+        "strategies": active_strats,
+        "strategy_filter_specs": filter_specs_out,
+        "completed_10d": {
+            "total_count": int(comp.get("total_count") or 0),
+            "realized_pnl_krw": int(comp.get("realized_pnl_krw") or 0),
+            "strategy_counts": dict(comp.get("strategy_counts") or {}),
+            "rows": list(comp.get("rows") or []),
+        },
+        "unauthorized": {
+            "trade_count": int((recent_10d_summary or {}).get("unauthorized_trade_count") or 0),
+            "holding_count": int((unified_summary or {}).get("unauthorized_holdings_count") or 0),
+        },
+    }
+
+
 def write_dashboard_reports(
     html_content: str,
     *,
     report_path: Path | str = DEFAULT_REPORT_HTML,
     docs_path: Path | str = DEFAULT_DOCS_HTML,
+    dashboard_data: dict[str, Any] | None = None,
 ) -> tuple[Path, Path]:
-    """reports/latest_account_dashboard.html 생성 및 docs/index.html 동일 복사."""
+    """reports/latest_account_dashboard.html 생성 및 docs/index.html 동일 복사 (+ 동적 dashboard_data.json)."""
     rep = Path(report_path)
     doc = Path(docs_path)
     rep.parent.mkdir(parents=True, exist_ok=True)
@@ -5847,6 +6532,10 @@ def write_dashboard_reports(
 
     rep.write_text(html_content, encoding="utf-8")
     doc.write_text(html_content, encoding="utf-8")
+    if dashboard_data is not None:
+        json_text = json.dumps(dashboard_data, ensure_ascii=False, indent=2)
+        (rep.parent / "dashboard_data.json").write_text(json_text, encoding="utf-8")
+        (doc.parent / "dashboard_data.json").write_text(json_text, encoding="utf-8")
     return rep, doc
 
 
@@ -5972,7 +6661,7 @@ def run_account_dashboard(
         window_end=str(recent_10d_summary.get("window_end") or ""),
     )
 
-    # 3) 순백색(#FFFFFF) PC+모바일 HTML 대시보드 생성 (그래프 제거, reports + docs 동일 복사)
+    # 3) 순백색(#FFFFFF) PC+모바일 HTML 대시보드 생성 (그래프 제거, reports + docs 동일 복사 + 동적 JSON)
     html_doc = render_dashboard_html(
         account_summary=account_summary,
         today_executions=today_executions,
@@ -5987,10 +6676,24 @@ def run_account_dashboard(
         unified_summary=unified_summary,
         completed_10d_summary=completed_10d_summary,
     )
+    dashboard_json = build_dashboard_json_payload(
+        account_summary=account_summary,
+        today_executions=today_executions,
+        equity_history=equity_history,
+        all_executions_history=all_executions,
+        as_of_date=as_of_date,
+        generated_at_kst=generated_at_kst,
+        initial_capital_krw=cap_krw,
+        strategy_overview=strategy_overview,
+        recent_10d_summary=recent_10d_summary,
+        unified_summary=unified_summary,
+        completed_10d_summary=completed_10d_summary,
+    )
     rep_file, doc_file = write_dashboard_reports(
         html_doc,
         report_path=report_path,
         docs_path=docs_path,
+        dashboard_data=dashboard_json,
     )
 
     if open_browser:
